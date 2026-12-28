@@ -6,7 +6,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "0.5.7"
+VERSION = "0.5.8"
 TOPE = 600            # segundos: límite de cada arranque temporizado o a mano
 AQUI = Path(__file__).resolve().parent
 log = logging.getLogger("nebulizador")
@@ -18,10 +18,10 @@ CONFIG = {"marca": "Drip&Fresh", "color": "#055296", "logo": "/etc/nebulizador/l
                      "i2c_bus": 1, "i2c_direccion": 68,
                      "caduca": 15, "servidor": "", "puerto_mqtt": 1883, "usuario": "", "clave": "",
                      "tema": "application/+/device/+/event/up", "campo_humedad": "Hum_SHT", "campo_temperatura": "TempC_SHT"}}
-AJUSTES = {"idioma": "es", "modo": "ambos", "marcha": "parado", "on": 30, "off": 120, "hs": 70, "hh": 3, "ts": 28, "th": 2, "hm": 85,
+AJUSTES = {"idioma": "es", "brillo": 100, "modo": "ambos", "marcha": "parado", "on": 30, "off": 120, "hs": 70, "hh": 3, "ts": 28, "th": 2, "hm": 85,
            "uh": True, "ut": True, "dias": [True] * 7,
            "franjas": [[600, 840, True], [960, 1140, True], [0, 60, False], [0, 60, False]]}
-RANGO = {"on": (3, TOPE), "off": (3, 3600), "hs": (30, 95), "hh": (1, 5), "ts": (10, 45), "th": (1, 5), "hm": (35, 99)}
+RANGO = {"on": (3, TOPE), "off": (3, 3600), "hs": (30, 95), "hh": (1, 5), "ts": (10, 45), "th": (1, 5), "hm": (35, 99), "brillo": (30, 100)}
 
 
 def validar(nuevo, base):
@@ -170,7 +170,7 @@ class Motor:
             r = seg(limite - (t - self.inicio))
             return True, f"Nebulizando. {'Para al llegar a lo deseado o en' if a['modo'] == 'sensor' else 'Quedan'} {r}."
         self.en_pausa = True
-        return False, f"Tiempo apagado. Vuelve a encenderse en {seg(self.fin_pausa - t)}."
+        return False, f"Tiempo apagado. Se enciende en {seg(self.fin_pausa - t)}."
 
 
 def seg(s):
