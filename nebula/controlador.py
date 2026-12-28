@@ -6,19 +6,19 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "0.5.5"
+VERSION = "0.5.6"
 TOPE = 600            # segundos: límite de cada arranque temporizado o a mano
 AQUI = Path(__file__).resolve().parent
 log = logging.getLogger("nebulizador")
 
-CONFIG = {"marca": "Drip&Fresh", "color": "#0b4f9e", "logo": "/etc/nebulizador/logo.png", "puerto": 8080, "pin": "",
+CONFIG = {"marca": "Drip&Fresh", "color": "#055296", "logo": "/etc/nebulizador/logo.png", "puerto": 8080, "pin": "",
           "rele": {"tipo": "gpio", "gpio": 5, "activo_bajo": True},
           "sensor": {"tipo": "modbus", "puerto": "/dev/ttyUSB0", "baudios": 9600, "paridad": "N", "direccion": 1,
                      "funcion": 3, "registro_humedad": 0, "registro_temperatura": 1, "escala": 0.1,
                      "i2c_bus": 1, "i2c_direccion": 68,
                      "caduca": 15, "servidor": "", "puerto_mqtt": 1883, "usuario": "", "clave": "",
                      "tema": "application/+/device/+/event/up", "campo_humedad": "Hum_SHT", "campo_temperatura": "TempC_SHT"}}
-AJUSTES = {"modo": "ambos", "marcha": "parado", "on": 30, "off": 120, "hs": 70, "hh": 3, "ts": 28, "th": 2, "hm": 85,
+AJUSTES = {"idioma": "es", "modo": "ambos", "marcha": "parado", "on": 30, "off": 120, "hs": 70, "hh": 3, "ts": 28, "th": 2, "hm": 85,
            "uh": True, "ut": True, "dias": [True] * 7,
            "franjas": [[600, 840, True], [960, 1140, True], [0, 60, False], [0, 60, False]]}
 RANGO = {"on": (3, TOPE), "off": (3, 3600), "hs": (30, 95), "hh": (1, 5), "ts": (10, 45), "th": (1, 5), "hm": (35, 99)}
@@ -39,6 +39,10 @@ def validar(nuevo, base):
             if not isinstance(v, bool):
                 raise ValueError(k)
             a[k] = v
+        elif k == "idioma":
+            if v not in ("es", "en", "fr"):
+                raise ValueError(k)
+            a[k] = v
         elif k == "modo":
             if v not in ("ciclo", "ambos", "sensor"):
                 raise ValueError(k)
@@ -52,7 +56,7 @@ def validar(nuevo, base):
                 raise ValueError(k)
             a[k] = list(v)
         elif k == "franjas":
-            if not (isinstance(v, list) and len(v) == 4 and all(isinstance(f, list) and len(f) == 3 and type(f[0]) is int
+            if not (isinstance(v, list) and 1 <= len(v) <= 12 and all(isinstance(f, list) and len(f) == 3 and type(f[0]) is int
                     and type(f[1]) is int and 0 <= f[0] < 1440 and 0 <= f[1] < 1440 and isinstance(f[2], bool) for f in v)):
                 raise ValueError(k)
             if any(f[0] == f[1] and f[0] for f in v):
@@ -160,13 +164,13 @@ class Motor:
         if self.bomba and t - self.inicio >= limite:
             self._para(t)
         if not self.bomba and t >= self.fin_pausa:
-            self._arranca(t, hora, "ciclo" if a["modo"] == "ciclo" else "humedad y calor" if self.pide_h and self.pide_t
+            self._arranca(t, hora, "temporizador" if a["modo"] == "ciclo" else "humedad y calor" if self.pide_h and self.pide_t
                           else "humedad baja" if self.pide_h else "calor")
         if self.bomba:
             r = seg(limite - (t - self.inicio))
-            return True, f"Nebulizando. {'Para al llegar a la consigna o en' if a['modo'] == 'sensor' else 'Quedan'} {r}."
+            return True, f"Nebulizando. {'Para al llegar a lo deseado o en' if a['modo'] == 'sensor' else 'Quedan'} {r}."
         self.en_pausa = True
-        return False, f"Pausa. Vuelve a arrancar en {seg(self.fin_pausa - t)}."
+        return False, f"Tiempo apagado. Vuelve a encenderse en {seg(self.fin_pausa - t)}."
 
 
 def seg(s):
@@ -653,6 +657,8 @@ def main():
             cfg[k].update(v) if isinstance(v, dict) else cfg.__setitem__(k, v)
     elif not o.simular:
         raise SystemExit(f"Falta {o.config}")
+    if cfg["color"] == "#0b4f9e":   # azul provisional de las primeras versiones
+        cfg["color"] = "#055296"
     o.datos.mkdir(parents=True, exist_ok=True)
     eq = Equipo(cfg, o.datos, o.simular)
     srv = servidor(eq)

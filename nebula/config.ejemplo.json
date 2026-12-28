@@ -1,6 +1,6 @@
 {
   "marca": "Drip&Fresh",
-  "color": "#0b4f9e",
+  "color": "#055296",
   "puerto": 8080,
   "pin": "PIN_UNICO",
   "actualizaciones": "https://raw.githubusercontent.com/dpiedraal-code/dripfresh-controlador/main/version.json",
