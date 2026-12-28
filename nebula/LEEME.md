@@ -1,0 +1,104 @@
+# Controlador Drip&Fresh · versión de prueba 0.5.0
+
+Prototipo. Probado con sensor y relé simulados; falta probarlo en una Raspberry real. **No conectes la bomba todavía.**
+
+## Pasar la carpeta a la tarjeta desde Windows
+
+Con la microSD en el PC, copia la carpeta `nebula` a la unidad `system-boot` (en Raspberry Pi OS se llama `bootfs`). Si Windows ofrece formatear otra unidad, di que no. En la Raspberry aparecerá en `/boot/firmware/nebula`.
+
+## Instalar en la Raspberry con Ubuntu
+
+Con la Raspberry conectada a internet, en la **terminal de Ubuntu de la Raspberry**, entra con `cd /boot/firmware/nebula` y usa **una** de estas líneas:
+
+    sudo bash instalar.sh prueba     # sensor SHT31 conectado a los pines
+    sudo bash instalar.sh cable      # sensor RS485 por cable
+    sudo bash instalar.sh lora       # sensores LoRaWAN con antena central
+
+Y después:
+
+    sudo reboot
+
+La app se abre sola en la pantalla. También sirve para Raspberry Pi OS, con o sin escritorio. Con escritorio, la app se cierra con Alt+F4 y se vuelve a abrir desde el menú, en Accesorios. Desde el móvil, en la misma wifi: `http://IP-DE-LA-RASPBERRY:8080`. El PIN sale en "Equipo".
+
+Para pasar de un tipo de sensor a otro, repite la instalación con la otra palabra. Se conservan el PIN y los ajustes.
+
+## Que vaya más ligera
+
+Cuando la app funcione, quita el arranque del escritorio y vuelve a instalar, desde la carpeta `nebula`:
+
+    sudo raspi-config nonint do_boot_behaviour B1
+    sudo bash instalar.sh prueba
+    sudo reboot
+
+Para recuperar el escritorio, pulsa Ctrl+Alt+F2, entra con tu usuario y repite lo mismo cambiando B1 por B4.
+
+## Actualizaciones
+
+El equipo mira al encenderse y cada 6 horas si hay versión nueva en la dirección `actualizaciones` de `config.json`, y la instala sola cuando la bomba está parada. Si la nueva no arranca, vuelve a la anterior. No se actualiza en "Siempre encendido".
+
+También se puede en Equipo > Actualizar o, desde el móvil, subiendo el zip a mano. Para desactivarlo: `"actualizar_solo": false`.
+
+Quien controle esa cuenta de GitHub, o tenga el PIN, puede cambiar el programa del equipo. Usa verificación en dos pasos. Antes de vender, hay que firmar las actualizaciones.
+
+## Si algo falla
+
+    sudo systemctl status nebulizador nebulizador-panel
+    sudo journalctl -u nebulizador -u nebulizador-panel -n 60
+
+## Conexiones para la prueba
+
+Apaga y desenchufa la Raspberry antes de tocar cables.
+
+| De | A la Raspberry |
+|---|---|
+| SHT31 rojo (VCC) | pin 1 (3,3 V) |
+| SHT31 blanco (SDA) | pin 3 |
+| SHT31 amarillo (SCL) | pin 5 |
+| SHT31 negro (GND) | pin 9 |
+| Relé sólido VCC / DC+ | pin 2 (5 V) |
+| Relé sólido GND / DC- | pin 6 |
+| Relé sólido señal (CH1) | pin 29 (GPIO 5) |
+
+Deja vacía la salida del relé: basta con ver encenderse su luz.
+
+Para el relé Finder con módulo MOSFET, que se activa al revés, cambia en la configuración `"gpio": 26, "activo_bajo": false`.
+
+## Sensor por cable (RS485)
+
+Se conecta con un adaptador USB. Los registros de `/etc/nebulizador/config.json` son un ejemplo: hay que poner los del manual del sensor elegido.
+
+## Sensores LoRa
+
+Hacen falta sensores LoRaWAN de 868 MHz y una antena central (gateway) con servidor ChirpStack accesible por MQTT en la red local. En ChirpStack, el decodificador del sensor debe dar `Hum_SHT` y `TempC_SHT`; si usa otros nombres, cámbialos en `campo_humedad` y `campo_temperatura`.
+
+- Pon la dirección de la antena en `servidor`.
+- Con varios sensores en la misma red, cambia el segundo `+` de `tema` por el DevEUI del sensor que manda. Si no, se mezclan sus medidas.
+- Un sensor a pilas no mide sin parar. Ponlo a enviar cada 1 o 2 minutos. `caduca` son los segundos sin datos tras los que la bomba para: 600 de fábrica.
+
+## Cambiar la configuración
+
+    sudo nano /etc/nebulizador/config.json
+    sudo systemctl restart nebulizador
+
+Logo: pon `logo.png` en esta carpeta antes de instalar. Reloj DS3231: añade `dtoverlay=i2c-rtc,ds3231` a `/boot/firmware/config.txt`.
+
+## Protecciones incluidas
+
+- Ningún arranque temporizado o a mano pasa de 10 minutos. "Siempre encendido" no tiene límite y no mira horario ni sensor.
+- Tras un corte de luz, "Siempre encendido" vuelve en Parado; "Temporizado" sigue solo.
+- Si el sensor deja de dar datos, los modos con sensor paran la bomba.
+- Si la hora no es fiable, el temporizado no arranca. Si el programa se bloquea, el sistema lo reinicia.
+
+El relé solo da la orden. Las protecciones de la bomba van en su cuadro, que debe poder pararla por sí mismo: un relé puede quedarse pegado.
+
+## Para fabricar varios equipos
+
+No clones una tarjeta ya instalada: todos tendrían el mismo PIN. La conexión desde el móvil no va cifrada: úsala solo en una wifi privada y no la abras a internet.
+
+## Probarlo en un PC, sin Raspberry
+
+En Windows: instala Python desde python.org y abre `PROBAR-EN-WINDOWS.bat`. En Ubuntu:
+
+    python3 controlador.py --simular --datos ./datos
+
+Y abre http://127.0.0.1:8080. El sensor y el relé son simulados.
