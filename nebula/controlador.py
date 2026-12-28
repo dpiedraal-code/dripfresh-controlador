@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
 """Controlador de nebulización para Raspberry Pi. Solo usa la biblioteca estándar;
 gpiozero, serial y smbus se cargan únicamente si la configuración los necesita."""
-import argparse, copy, hmac, json, logging, math, os, secrets, signal, socket, struct, threading, time
+import argparse, base64, copy, hmac, json, logging, math, os, secrets, signal, socket, struct, threading, time
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "0.5.8"
+VERSION = "0.5.9"
 TOPE = 600            # segundos: límite de cada arranque temporizado o a mano
 AQUI = Path(__file__).resolve().parent
+# Animación de arranque: va dentro de index.html y solo se ve en la pantalla del equipo, al encenderlo
+PELI = b"<!--PELI "
+ANIMACION = b"""<div id="arr" style="position:fixed;inset:0;z-index:7;background:#055296;transition:opacity .7s"><video muted playsinline style="display:block;width:100%;height:100%;object-fit:cover"></video></div><script>
+(()=>{const a=document.getElementById('arr'),v=a.firstChild,fin=()=>{a.style.opacity=0;setTimeout(()=>a.remove(),800)};a.onclick=()=>a.remove();v.onended=v.onerror=fin;setTimeout(fin,20000);
+addEventListener('DOMContentLoaded',()=>{document.getElementById('app').append(a);fetch('/arranque.webm').then(r=>r.ok?r.blob():Promise.reject()).then(b=>{v.src=URL.createObjectURL(b);return v.play()}).catch(()=>a.remove())})})()</script>"""
 log = logging.getLogger("nebulizador")
 
 CONFIG = {"marca": "Drip&Fresh", "color": "#055296", "logo": "/etc/nebulizador/logo.png", "puerto": 8080, "pin": "",
@@ -80,6 +85,13 @@ def en_horario(a, dia, minuto):
         elif (a["dias"][dia] and minuto >= ini) or (a["dias"][dia - 1] and minuto < fin):
             return True
     return False
+
+
+def recien_encendido():
+    try:
+        return float(Path("/proc/uptime").read_text().split()[0]) < 240
+    except (OSError, ValueError):
+        return False
 
 
 class Motor:
@@ -416,6 +428,7 @@ class Equipo:
         self.lect, self.cuando, self.aviso = None, -1e9, "Iniciando"
         self.hist = deque(maxlen=1440)
         self.vista = None
+        self.animado = False
 
     def lee_sensor(self):
         s, avisado = None, False
@@ -549,9 +562,18 @@ def servidor(eq):
             with cerrojo:
                 return self.local() or sesiones.get(c, 0) > time.monotonic()
 
+        def con_animacion(self):
+            return self.local() and not eq.animado and recien_encendido()
+
         def do_GET(self):
             if self.path == "/":
-                self.envia(200, (AQUI / "index.html").read_bytes(), "text/html; charset=utf-8")
+                html = (AQUI / "index.html").read_bytes().partition(PELI)[0] + b"</body></html>"
+                if self.con_animacion():
+                    html = html.replace(b"<!--ARRANQUE-->", ANIMACION, 1)
+                self.envia(200, html, "text/html; charset=utf-8")
+            elif self.path == "/arranque.webm" and self.con_animacion():
+                eq.animado = True   # una vez por encendido
+                self.envia(200, base64.b64decode((AQUI / "index.html").read_bytes().partition(PELI)[2].partition(b"-->")[0]), "video/webm")
             elif self.path == "/logo":
                 f = Path(eq.cfg["logo"])
                 self.envia(200, f.read_bytes(), "image/png") if f.is_file() else self.envia(404, {"error": "sin logo"})

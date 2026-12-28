@@ -1,4 +1,4 @@
-# Controlador Drip&Fresh · versión de prueba 0.5.8
+# Controlador Drip&Fresh · versión de prueba 0.5.9
 
 Prototipo. Probado con sensor y relé simulados; falta probarlo en una Raspberry real. **No conectes la bomba todavía.**
 
@@ -27,6 +27,10 @@ Para pasar de un tipo de sensor a otro, repite la instalación con la otra palab
 El equipo arranca directamente en la app, sin escritorio debajo, y la vuelve a abrir si se cierra. Un equipo con una versión anterior se convierte solo al actualizarse: instala lo que falta y se reinicia una vez, con la bomba parada. Si la app no aparece en 7 minutos y hay escritorio, vuelve a él.
 
 Salida para el técnico, solo en la pantalla del equipo y si tiene escritorio: en Equipo, mantén pulsada la ficha **Versión** 5 segundos. Sale al escritorio hasta el siguiente reinicio.
+
+## Arranque
+
+Mientras carga el sistema sale el logo fijo (`nebulizador-logo`) y, al abrirse la app, una animación. La animación solo se ve en la pantalla del equipo y al encenderlo; un toque la salta. Para quitar las letras del arranque se añaden opciones a `cmdline.txt`; la copia original queda al lado, en `cmdline-antes-de-dripfresh.txt`.
 
 ## Pantalla de 3,5" en los pines (480x320, SPI, táctil XPT2046)
 
