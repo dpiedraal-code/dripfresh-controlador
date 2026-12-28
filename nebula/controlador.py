@@ -6,7 +6,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "0.5.1"
+VERSION = "0.5.2"
 TOPE = 600            # segundos: límite de cada arranque temporizado o a mano
 AQUI = Path(__file__).resolve().parent
 log = logging.getLogger("nebulizador")

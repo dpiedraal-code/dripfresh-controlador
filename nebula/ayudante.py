@@ -251,7 +251,7 @@ def busca():
 
 
 def vigila_versiones():
-    """Busca sola al encender y cada 6 horas. Nunca se instala con la bomba en marcha ni en Siempre encendido."""
+    """Busca sola al encender y cada hora. Nunca se instala con la bomba en marcha ni en Siempre encendido."""
     time.sleep(120)
     proxima = 0
     while True:
@@ -261,7 +261,7 @@ def vigila_versiones():
                 e = estado_local()
                 if not e["bomba"] and e["ajustes"]["marcha"] != "fijo" and cerrojo.acquire(blocking=False):
                     try:
-                        proxima = time.monotonic() + 6 * 3600
+                        proxima = time.monotonic() + 3600
                         busca()
                     finally:
                         cerrojo.release()
@@ -318,8 +318,8 @@ def pantalla():
         return {"modo": "abierta"}
 
 
-def pon_pantalla(modo):
-    escribe(PANTALLA, json.dumps({"modo": modo, "version": version_de((APP / "controlador.py").read_bytes())}))
+def pon_pantalla(modo, **mas):
+    escribe(PANTALLA, json.dumps({**mas, "modo": modo, "version": version_de((APP / "controlador.py").read_bytes())}))
 
 
 def escribe(ruta, texto, permisos=0o644):
@@ -430,6 +430,10 @@ def cuida_pantalla():
         modo = "probando"
         orden("systemctl", "restart", "nebulizador-panel", espera=60, falla=False)
     if modo == "probando":
+        if p.get("modo") == "probando" and not p.get("reintento") and orden("systemctl", "is-active", "graphical.target", falla=False).strip() == "active":
+            # Se actualizó justo antes de reiniciar: sigue el escritorio, así que falta ese reinicio
+            pon_pantalla("probando", reintento=True)
+            return reinicia_en_reposo()
         if not app_a_la_vista(420):
             log.error("La pantalla cerrada no arranca")
             if not ESCRITORIO.exists():

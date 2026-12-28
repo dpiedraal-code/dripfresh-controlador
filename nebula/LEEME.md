@@ -1,4 +1,4 @@
-# Controlador Drip&Fresh · versión de prueba 0.5.1
+# Controlador Drip&Fresh · versión de prueba 0.5.2
 
 Prototipo. Probado con sensor y relé simulados; falta probarlo en una Raspberry real. **No conectes la bomba todavía.**
 
@@ -30,7 +30,7 @@ Salida para el técnico, solo en la pantalla del equipo y si tiene escritorio: e
 
 ## Actualizaciones
 
-El equipo mira al encenderse y cada 6 horas si hay versión nueva en la dirección `actualizaciones` de `config.json`, y la instala sola cuando la bomba está parada. Si la nueva no arranca, vuelve a la anterior. No se actualiza en "Siempre encendido".
+El equipo mira al encenderse y cada hora si hay versión nueva en la dirección `actualizaciones` de `config.json`, y la instala sola cuando la bomba está parada. Si la nueva no arranca, vuelve a la anterior. No se actualiza en "Siempre encendido".
 
 También se puede en Equipo > Actualizar o, desde el móvil, subiendo el zip a mano. Para desactivarlo: `"actualizar_solo": false`.
 
