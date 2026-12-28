@@ -1,4 +1,4 @@
-# Controlador Drip&Fresh · versión de prueba 0.5.2
+# Controlador Drip&Fresh · versión de prueba 0.5.3
 
 Prototipo. Probado con sensor y relé simulados; falta probarlo en una Raspberry real. **No conectes la bomba todavía.**
 
@@ -28,9 +28,13 @@ El equipo arranca directamente en la app, sin escritorio debajo, y la vuelve a a
 
 Salida para el técnico, solo en la pantalla del equipo y si tiene escritorio: en Equipo, mantén pulsada la ficha **Versión** 5 segundos. Sale al escritorio hasta el siguiente reinicio.
 
+## Pantalla de 3,5" en los pines (480x320, SPI, táctil XPT2046)
+
+En Equipo > Pantalla, elige la de 3,5". El equipo prepara el arranque y se apaga. Con la corriente quitada, monta la pantalla en los pines 1 a 26 (los del lado contrario a los USB) y enciende: pide cinco toques para ajustar el táctil. Ocupa los pines del sensor SHT31 y los de 5 V del relé. Para volver al HDMI, haz lo mismo desde el móvil.
+
 ## Actualizaciones
 
-El equipo mira al encenderse y cada hora si hay versión nueva en la dirección `actualizaciones` de `config.json`, y la instala sola cuando la bomba está parada. Si la nueva no arranca, vuelve a la anterior. No se actualiza en "Siempre encendido".
+El equipo mira cada 15 días si hay versión nueva en la dirección `actualizaciones` de `config.json`, y la instala sola cuando la bomba está parada. Si la nueva no arranca, vuelve a la anterior. No se actualiza en "Siempre encendido".
 
 También se puede en Equipo > Actualizar o, desde el móvil, subiendo el zip a mano. Para desactivarlo: `"actualizar_solo": false`.
 

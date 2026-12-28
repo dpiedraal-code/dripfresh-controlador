@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tareas que exigen permisos de administrador: wifi, apagar y actualizar.
 Atiende solo órdenes fijas del controlador por un socket local."""
-import grp, hashlib, io, json, logging, os, re, secrets, shutil, socket, subprocess, sys, threading, time, urllib.request, zipfile
+import fcntl, grp, hashlib, io, json, logging, os, re, secrets, select, shutil, socket, struct, subprocess, sys, threading, time, urllib.request, zipfile
 from pathlib import Path
 
 SOCKET = "/run/nebulizador-ayudante.sock"
@@ -10,6 +10,8 @@ NUEVA = Path("/var/lib/nebulizador/nueva.zip")
 AP = "dripfresh-ap"
 CONFIG = Path("/etc/nebulizador/config.json")
 MAXIMO = 3_000_000
+ULTIMA = Path("/etc/nebulizador/ultima-busqueda")
+CADA = 15 * 86400
 FICHEROS = {"controlador.py", "ayudante.py", "index.html"}          # lo que se instala
 OTROS = {"instalar.sh", "config.ejemplo.json", "LEEME.md", "PROBAR-EN-WINDOWS.bat", "SIMULADOR.html", "logo.png"}
 # Pantalla cerrada: el equipo arranca directamente en la app, sin escritorio debajo
@@ -19,11 +21,47 @@ AUTOARRANQUE = Path("/etc/xdg/autostart/dripfresh.desktop")
 UNIDAD = Path("/etc/systemd/system/nebulizador-panel.service")
 SIN_CONSOLAS = Path("/etc/systemd/logind.conf.d/nebulizador.conf")
 POLITICAS = [Path("/etc/chromium/policies/managed/dripfresh.json"), Path("/etc/chromium-browser/policies/managed/dripfresh.json")]
-PANEL_SH = """#!/bin/sh
-# Espera a que el controlador responda y abre la app a pantalla completa
-until curl -s -o /dev/null http://127.0.0.1:%d/; do sleep 1; done
+INI, FIN = "# dripfresh pantalla de pines: inicio", "# dripfresh pantalla de pines: fin"
+REGLA_TACTIL = Path("/etc/udev/rules.d/91-dripfresh-tactil.rules")
+PANEL_SH = r"""#!/bin/sh
+# Sin escritorio lo llama el servicio con "cage": elige la pantalla y se vuelve a llamar dentro de ella
+if [ "$1" = cage ]; then
+  if grep -qs "dripfresh pantalla de pines: inicio" /boot/firmware/config.txt /boot/config.txt; then
+    for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+      S=$(ls -d /sys/class/drm/card*-SPI-* 2>/dev/null | head -n 1)
+      [ -n "$S" ] && break
+      sleep 1
+    done
+    if [ -n "$S" ]; then
+      S=${S##*/}
+      export WLR_DRM_DEVICES="/dev/dri/${S%%-*}" WLR_RENDERER=pixman DRIPFRESH_PINES=1
+      # cage se cierra al cambiarle la frecuencia a esta pantalla; labwc no
+      if command -v labwc >/dev/null && command -v wlr-randr >/dev/null; then
+        export DRIPFRESH_SPI="${S#*-}"
+        exec labwc -C /opt/nebulizador/labwc -s "$0"
+      fi
+    fi
+  fi
+  exec /usr/bin/cage -- "$0"
+fi
+until curl -s -o /dev/null http://127.0.0.1:PUERTO/; do sleep 1; done
+set --
 [ -n "$WAYLAND_DISPLAY" ] && set -- --ozone-platform=wayland
-exec %s "$@" --kiosk --password-store=basic --noerrdialogs --disable-infobars --no-first-run --incognito --disable-pinch --overscroll-history-navigation=0 http://127.0.0.1:%d/
+if [ -n "$DRIPFRESH_SPI" ]; then
+  # Esta pantalla declara una frecuencia casi nula y sin esto la app iría a tirones
+  wlr-randr --output "$DRIPFRESH_SPI" --custom-mode 480x320@30Hz || true
+fi
+[ -n "$DRIPFRESH_PINES" ] && set -- "$@" --disable-gpu --force-device-scale-factor=1
+[ -n "$DRIPFRESH_SPI" ] || SALTA=exec
+$SALTA NAVEGADOR "$@" --kiosk --password-store=basic --noerrdialogs --disable-infobars --no-first-run --incognito --disable-pinch --overscroll-history-navigation=0 http://127.0.0.1:PUERTO/
+kill "$LABWC_PID"
+"""
+# Sin menús ni atajos de teclado: desde la app no se sale
+LABWC_XML = """<?xml version="1.0"?>
+<labwc_config>
+  <keyboard><keybind key="W-F12"><action name="None"/></keybind></keyboard>
+  <mouse><context name="Root"><mousebind button="W-Middle" action="Press"><action name="None"/></mousebind></context></mouse>
+</labwc_config>
 """
 UNIDAD_TXT = """[Unit]
 Description=Pantalla táctil del controlador
@@ -37,7 +75,7 @@ TTYPath=/dev/tty1
 TTYReset=yes
 TTYVHangup=yes
 StandardInput=tty
-ExecStart=/usr/bin/cage -- /opt/nebulizador/panel.sh
+ExecStart=/opt/nebulizador/panel.sh cage
 Restart=always
 RestartSec=3
 [Install]
@@ -250,24 +288,31 @@ def busca():
     return instala(datos)
 
 
+def toca_buscar():
+    try:
+        return abs(time.time() - ULTIMA.stat().st_mtime) >= CADA
+    except OSError:
+        return True
+
+
 def vigila_versiones():
-    """Busca sola al encender y cada hora. Nunca se instala con la bomba en marcha ni en Siempre encendido."""
+    """Busca sola cada 15 días, aunque se reinicie entre medias. Nunca se instala con la bomba en marcha ni en Siempre encendido."""
     time.sleep(120)
-    proxima = 0
     while True:
         try:
             c = json.loads(CONFIG.read_text(encoding="utf-8"))
-            if time.monotonic() >= proxima and c.get("actualizaciones") and c.get("actualizar_solo", True):
+            if toca_buscar() and c.get("actualizaciones") and c.get("actualizar_solo", True):
                 e = estado_local()
                 if not e["bomba"] and e["ajustes"]["marcha"] != "fijo" and cerrojo.acquire(blocking=False):
                     try:
-                        proxima = time.monotonic() + 3600
                         busca()
+                        escribe(ULTIMA, "")
                     finally:
                         cerrojo.release()
         except Exception as e:  # sin internet o sin controlador: se vuelve a intentar
             log.warning("Actualización automática: %s", e)
-        time.sleep(20)
+            time.sleep(600)
+        time.sleep(60)
 
 
 def actualiza():
@@ -344,21 +389,27 @@ def puerto_app():
     return json.loads(CONFIG.read_text(encoding="utf-8")).get("puerto", 8080)
 
 
+def instala_paquete(nombre):
+    if shutil.which(nombre):
+        return
+    # Fuera de este servicio, para que instalar paquetes no herede sus límites
+    base = ["systemd-run", "--wait", "--collect", "--quiet", "-E", "DEBIAN_FRONTEND=noninteractive", "apt-get", "-o", "DPkg::Lock::Timeout=600"]
+    orden("systemd-run", "--wait", "--collect", "--quiet", "dpkg", "--configure", "-a", espera=900, falla=False)   # por si se fue la luz a medias
+    orden(*base, "update", espera=900, falla=False)
+    orden(*base, "install", "-y", nombre, espera=1800)
+    if not shutil.which(nombre):
+        raise OSError(nombre + " no se ha instalado")
+
+
 def cierra_pantalla():
     """Deja el equipo listo para arrancar solo con la app. Se nota al reiniciar."""
-    if not shutil.which("cage"):
-        # Fuera de este servicio, para que instalar paquetes no herede sus límites
-        base = ["systemd-run", "--wait", "--collect", "--quiet", "-E", "DEBIAN_FRONTEND=noninteractive", "apt-get", "-o", "DPkg::Lock::Timeout=600"]
-        orden("systemd-run", "--wait", "--collect", "--quiet", "dpkg", "--configure", "-a", espera=900, falla=False)   # por si se fue la luz a medias
-        orden(*base, "update", espera=900, falla=False)
-        orden(*base, "install", "-y", "cage", espera=1800)
-        if not shutil.which("cage"):
-            raise OSError("cage no se ha instalado")
+    instala_paquete("cage")
     navegador = next((n for n in map(shutil.which, ("chromium", "chromium-browser", "/snap/bin/chromium")) if n), None)
     if not navegador:
         raise OSError("falta el navegador")
     puerto = puerto_app()
-    escribe(APP / "panel.sh", PANEL_SH % (puerto, navegador, puerto), 0o755)
+    escribe(APP / "panel.sh", PANEL_SH.replace("PUERTO", str(puerto)).replace("NAVEGADOR", navegador), 0o755)
+    escribe(APP / "labwc/rc.xml", LABWC_XML)
     escribe(UNIDAD, UNIDAD_TXT)
     escribe(SIN_CONSOLAS, "[Login]\nNAutoVTs=0\nReserveVT=0\n")
     AUTOARRANQUE.unlink(missing_ok=True)
@@ -425,10 +476,14 @@ def cuida_pantalla():
         return
     pon_politicas(puerto_app())
     if modo == "cerrada" and p.get("version") != actual:   # la versión nueva puede traer otro arranque de pantalla
+        antes = [f.read_text() if f.exists() else "" for f in (APP / "panel.sh", UNIDAD)]
         cierra_pantalla()
-        pon_pantalla("probando")
-        modo = "probando"
-        orden("systemctl", "restart", "nebulizador-panel", espera=60, falla=False)
+        if antes == [f.read_text() for f in (APP / "panel.sh", UNIDAD)]:
+            pon_pantalla("cerrada")   # nada nuevo: la pantalla ni parpadea
+        else:
+            pon_pantalla("probando")
+            modo = "probando"
+            orden("systemctl", "restart", "nebulizador-panel", espera=60, falla=False)
     if modo == "probando":
         if p.get("modo") == "probando" and not p.get("reintento") and orden("systemctl", "is-active", "graphical.target", falla=False).strip() == "active":
             # Se actualizó justo antes de reiniciar: sigue el escritorio, así que falta ese reinicio
@@ -470,12 +525,150 @@ def tecnico():
     energia("reiniciar")
 
 
+def arranque_txt():
+    for p in (Path("/boot/firmware/config.txt"), Path("/boot/config.txt")):
+        if p.is_file():
+            return p
+    raise ValueError("Esta placa no admite la pantalla de pines")
+
+
+def tipo_pantalla():
+    try:
+        return "pines" if INI in arranque_txt().read_text(encoding="utf-8", errors="replace") else "hdmi"
+    except (OSError, ValueError):
+        return "hdmi"
+
+
+def elige_pantalla(tipo):
+    """Cambia entre la pantalla HDMI o de cable plano y la de 3,5" de los pines. Termina apagando, para poder cambiarla."""
+    if tipo not in ("hdmi", "pines"):
+        raise ValueError("pantalla")
+    f = arranque_txt()
+    if tipo == "pines":
+        if not (f.parent / "overlays/piscreen.dtbo").is_file():
+            raise ValueError("Este sistema no trae el controlador de esa pantalla")
+        if pantalla().get("modo") not in ("cerrada", "probando"):
+            raise ValueError("Espera a que el equipo arranque directamente en la app")
+
+    def cambia():
+        with cerrojo:
+            try:
+                if tipo == "pines":
+                    for n in ("wlr-randr", "labwc"):
+                        try:
+                            instala_paquete(n)
+                        except (OSError, subprocess.TimeoutExpired) as e:
+                            log.warning("Sin %s la pantalla irá más lenta: %s", n, e)
+                t = f.read_text(encoding="utf-8")
+                copia = f.with_name("config-antes-de-dripfresh.txt")
+                if not copia.exists():
+                    escribe(copia, t, 0o755)
+                t = re.sub(r"\n*" + re.escape(INI) + r".*?" + re.escape(FIN) + r"\n?", "\n", t, flags=re.S)
+                if tipo == "pines":
+                    t = t.rstrip("\n") + f"\n\n{INI}\n[all]\ndtparam=spi=on\ndtoverlay=piscreen,drm,speed=48000000,rotate=0\n{FIN}\n"
+                escribe(f, t, 0o755)   # la partición de arranque es FAT y no admite otros permisos
+                os.sync()
+            except (OSError, UnicodeError):
+                log.exception("No se pudo cambiar la pantalla")
+                return
+            energia("apagar")
+    threading.Thread(target=cambia).start()
+
+
+def panel_tactil():
+    for n in sorted(Path("/sys/class/input").glob("event*/device/name")):
+        if "ADS7846" in n.read_text():
+            return "/dev/input/" + n.parts[4]
+    return None
+
+
+def tactil():
+    if tipo_pantalla() != "pines" or not panel_tactil():
+        return None
+    return "bien" if REGLA_TACTIL.exists() else "falta"
+
+
+def toque(plazo=45):
+    """Espera un toque y devuelve su posición en bruto, de 0 a 1, sin ningún ajuste aplicado."""
+    d = panel_tactil()
+    if not d:
+        raise ValueError("No encuentro el táctil. Revisa que la pantalla esté bien metida en los pines.")
+    f = os.open(d, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        lim = []
+        for eje in (0, 1):
+            b = bytearray(24)
+            fcntl.ioctl(f, 0x80184540 + eje, b)          # EVIOCGABS
+            _, lo, hi, *_ = struct.unpack("6i", b)
+            lim.append((lo, max(1, hi - lo)))
+        fcntl.ioctl(f, 0x40044590, 1)                    # EVIOCGRAB: el toque no llega a la app
+        return lee_toque(f, lim, time.monotonic() + plazo)
+    finally:
+        os.close(f)
+
+
+def lee_toque(f, lim, fin):
+    tam, pos, vistos, pulsado = struct.calcsize("llHHi"), [None, None], [], False
+    while time.monotonic() < fin:
+        if not select.select([f], [], [], 0.5)[0]:
+            continue
+        datos = os.read(f, tam * 64)
+        for i in range(0, len(datos) - tam + 1, tam):
+            _, _, tipo, cod, v = struct.unpack_from("llHHi", datos, i)
+            if tipo == 3 and cod in (0, 1):
+                pos[cod] = v
+            elif tipo == 1 and cod == 330:
+                if v:
+                    pulsado, vistos = True, []
+                elif pulsado:
+                    pulsado = False
+                    if len(vistos) >= 3:                 # menos es un roce
+                        return [(sorted(p[e] for p in vistos)[len(vistos) // 2] - lim[e][0]) / lim[e][1] for e in (0, 1)]
+            elif tipo == 0 and pulsado and None not in pos:
+                vistos.append(tuple(pos))
+    raise ValueError("No he notado ningún toque")
+
+
+def ajuste(puntos):
+    """Matriz que lleva el toque en bruto a la pantalla, por mínimos cuadrados. puntos: [x, y, bruto_x, bruto_y]"""
+    if not isinstance(puntos, list) or not 4 <= len(puntos) <= 20:
+        raise ValueError("puntos")
+    P = [[float(v) for v in p] for p in puntos]
+    if any(len(p) != 4 or not all(-1 <= v <= 2 for v in p) for p in P):
+        raise ValueError("puntos")
+    F = [(p[2], p[3], 1.0) for p in P]
+    M = [[sum(f[i] * f[j] for f in F) for j in range(3)] for i in range(3)]
+    det = lambda m: (m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+                     + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]))
+    D, r = det(M), []
+    if abs(D) < 1e-3:
+        raise ValueError("Los toques no cuadran. Repite el ajuste.")
+    for e in (0, 1):
+        b = [sum(f[i] * p[e] for f, p in zip(F, P)) for i in range(3)]
+        r += [det([[b[i] if k == j else M[i][k] for k in range(3)] for i in range(3)]) / D for j in range(3)]
+    for f, p in zip(F, P):
+        if any(abs(sum(r[3 * e + k] * f[k] for k in range(3)) - p[e]) > 0.05 for e in (0, 1)):
+            raise ValueError("Los toques no cuadran. Repite el ajuste.")
+    return r
+
+
+def calibra(puntos):
+    m = " ".join(f"{v:.5f}" for v in ajuste(puntos))
+    escribe(REGLA_TACTIL, 'ACTION!="remove", SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="ADS7846 Touchscreen", ENV{LIBINPUT_CALIBRATION_MATRIX}="' + m + '"\n')
+    orden("udevadm", "control", "--reload")
+    orden("udevadm", "trigger", "--action=change", "--settle", "--subsystem-match=input", falla=False)
+    # El ajuste se lee al abrir la pantalla
+    threading.Timer(1, lambda: orden("systemctl", "restart", "nebulizador-panel", espera=60, falla=False)).start()
+
+
 def atiende(d):
     c = d.get("orden")
     if c == "red":
-        return {**red(), "poca_corriente": poca_corriente()}
+        return {**red(), "poca_corriente": poca_corriente(), "pantalla": tipo_pantalla(), "tactil": tactil()}
     if c == "energia":
         return energia(d.get("accion"))
+    if c == "toque":
+        return toque()
     if not cerrojo.acquire(blocking=False):
         raise ValueError("Hay otro cambio en marcha. Espera un momento.")
     try:
@@ -491,6 +684,10 @@ def atiende(d):
             return busca()
         if c == "tecnico":
             return tecnico()
+        if c == "pantalla":
+            return elige_pantalla(d.get("tipo"))
+        if c == "calibra":
+            return calibra(d.get("puntos"))
     finally:
         cerrojo.release()
     raise ValueError("orden desconocida")

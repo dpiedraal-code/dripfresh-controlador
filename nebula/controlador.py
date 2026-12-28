@@ -6,7 +6,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "0.5.2"
+VERSION = "0.5.3"
 TOPE = 600            # segundos: límite de cada arranque temporizado o a mano
 AQUI = Path(__file__).resolve().parent
 log = logging.getLogger("nebulizador")
@@ -597,6 +597,15 @@ def servidor(eq):
                     eq.mira_red()
                 elif self.path == "/api/busca":
                     return self.envia(200, {"version": eq.ayudante.pide("busca")})
+                elif self.path == "/api/pantalla":
+                    eq.ayudante.pide("pantalla", tipo=str(d.get("tipo", "")))
+                elif self.path in ("/api/toque", "/api/calibra"):
+                    if not self.local():
+                        raise ValueError("Solo desde la pantalla del equipo")
+                    if self.path == "/api/toque":
+                        return self.envia(200, {"toque": eq.ayudante.pide("toque")})
+                    eq.ayudante.pide("calibra", puntos=d.get("puntos"))
+                    eq.mira_red()
                 elif self.path == "/api/tecnico":
                     if not self.local():
                         raise ValueError("Solo desde la pantalla del equipo")
