@@ -22,7 +22,10 @@ UNIDAD = Path("/etc/systemd/system/nebulizador-panel.service")
 SIN_CONSOLAS = Path("/etc/systemd/logind.conf.d/nebulizador.conf")
 POLITICAS = [Path("/etc/chromium/policies/managed/dripfresh.json"), Path("/etc/chromium-browser/policies/managed/dripfresh.json")]
 INI, FIN = "# dripfresh pantalla de pines: inicio", "# dripfresh pantalla de pines: fin"
-REGLA_TACTIL = Path("/etc/udev/rules.d/91-dripfresh-tactil.rules")
+REGLA_VIEJA = Path("/etc/udev/rules.d/91-dripfresh-tactil.rules")   # hecha con la imagen cortada: hay que repetir el ajuste
+REGLA_TACTIL = Path("/etc/udev/rules.d/92-dripfresh-tactil.rules")
+# Puntero transparente de 1x1, en formato Xcursor
+CURSOR = b"Xcur" + struct.pack("<15I", 16, 0x10000, 1, 0xFFFD0002, 24, 28, 36, 0xFFFD0002, 24, 1, 1, 1, 0, 0, 0) + bytes(4)
 PANEL_SH = r"""#!/bin/sh
 # Sin escritorio lo llama el servicio con "cage": elige la pantalla y se vuelve a llamar dentro de ella
 if [ "$1" = cage ]; then
@@ -37,7 +40,7 @@ if [ "$1" = cage ]; then
       export WLR_DRM_DEVICES="/dev/dri/${S%%-*}" WLR_RENDERER=pixman DRIPFRESH_PINES=1
       # cage se cierra al cambiarle la frecuencia a esta pantalla; labwc no
       if command -v labwc >/dev/null && command -v wlr-randr >/dev/null; then
-        export DRIPFRESH_SPI="${S#*-}"
+        export DRIPFRESH_SPI="${S#*-}" XCURSOR_PATH=/opt/nebulizador/labwc XCURSOR_THEME=vacio XCURSOR_SIZE=24
         exec labwc -C /opt/nebulizador/labwc -s "$0"
       fi
     fi
@@ -51,7 +54,7 @@ if [ -n "$DRIPFRESH_SPI" ]; then
   # Esta pantalla declara una frecuencia casi nula y sin esto la app iría a tirones
   wlr-randr --output "$DRIPFRESH_SPI" --custom-mode 480x320@30Hz || true
 fi
-[ -n "$DRIPFRESH_PINES" ] && set -- "$@" --disable-gpu --force-device-scale-factor=1
+[ -n "$DRIPFRESH_PINES" ] && set -- "$@" --disable-gpu --force-device-scale-factor=0.94   # Chromium no baja de 500 de ancho
 [ -n "$DRIPFRESH_SPI" ] || SALTA=exec
 $SALTA NAVEGADOR "$@" --kiosk --password-store=basic --noerrdialogs --disable-infobars --no-first-run --incognito --disable-pinch --overscroll-history-navigation=0 http://127.0.0.1:PUERTO/
 kill "$LABWC_PID"
@@ -410,6 +413,10 @@ def cierra_pantalla():
     puerto = puerto_app()
     escribe(APP / "panel.sh", PANEL_SH.replace("PUERTO", str(puerto)).replace("NAVEGADOR", navegador), 0o755)
     escribe(APP / "labwc/rc.xml", LABWC_XML)
+    d = APP / "labwc/vacio/cursors"
+    d.mkdir(parents=True, exist_ok=True)
+    for n in ("default", "left_ptr", "pointer", "hand2", "text", "xterm"):
+        (d / n).write_bytes(CURSOR)
     escribe(UNIDAD, UNIDAD_TXT)
     escribe(SIN_CONSOLAS, "[Login]\nNAutoVTs=0\nReserveVT=0\n")
     AUTOARRANQUE.unlink(missing_ok=True)
@@ -655,6 +662,7 @@ def ajuste(puntos):
 def calibra(puntos):
     m = " ".join(f"{v:.5f}" for v in ajuste(puntos))
     escribe(REGLA_TACTIL, 'ACTION!="remove", SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="ADS7846 Touchscreen", ENV{LIBINPUT_CALIBRATION_MATRIX}="' + m + '"\n')
+    REGLA_VIEJA.unlink(missing_ok=True)
     orden("udevadm", "control", "--reload")
     orden("udevadm", "trigger", "--action=change", "--settle", "--subsystem-match=input", falla=False)
     # El ajuste se lee al abrir la pantalla
