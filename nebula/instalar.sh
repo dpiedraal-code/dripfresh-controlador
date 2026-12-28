@@ -13,18 +13,12 @@ case "$MODO" in
   *) echo "Falta el tipo de sensor: sudo bash instalar.sh prueba | cable | lora"; exit 1 ;;
 esac
 . /etc/os-release
-# Con escritorio, la app se abre dentro de él; sin escritorio, ocupa la pantalla directamente
-ESCRITORIO=no
-if [ -e /etc/systemd/system/display-manager.service ] && [ "$(systemctl get-default)" = graphical.target ]; then ESCRITORIO=si; fi
-
 apt-get update
-apt-get install -y python3-gpiozero python3-lgpio python3-serial python3-smbus fonts-inter curl
-[ "$ESCRITORIO" = si ] || apt-get install -y cage
+apt-get install -y python3-gpiozero python3-lgpio python3-serial python3-smbus fonts-inter curl cage
 if [ "$ID" = ubuntu ]; then
   # En Ubuntu, Chromium solo se distribuye como snap
   apt-get install -y snapd
   snap install chromium
-  NAVEGADOR=/snap/bin/chromium
 else
   NAVEGADOR=chromium
   apt-cache show chromium >/dev/null 2>&1 || NAVEGADOR=chromium-browser
@@ -103,52 +97,9 @@ RestartSec=3
 WantedBy=multi-user.target
 E
 
-cat > /opt/nebulizador/panel.sh <<E
-#!/bin/sh
-# Espera a que el controlador responda y abre la app a pantalla completa
-until curl -s -o /dev/null http://127.0.0.1:8080/; do sleep 1; done
-exec $NAVEGADOR --kiosk --ozone-platform-hint=auto --password-store=basic --noerrdialogs --disable-infobars --no-first-run --incognito --disable-pinch http://127.0.0.1:8080/
-E
-chmod 755 /opt/nebulizador/panel.sh
-
-if [ "$ESCRITORIO" = si ]; then
-  systemctl disable nebulizador-panel >/dev/null 2>&1 || true
-  rm -f /etc/systemd/system/nebulizador-panel.service
-  cat > /usr/share/applications/dripfresh.desktop <<'E'
-[Desktop Entry]
-Type=Application
-Name=Drip&Fresh
-Exec=/opt/nebulizador/panel.sh
-Icon=applications-other
-Categories=Utility;
-E
-  install -d /etc/xdg/autostart
-  cp /usr/share/applications/dripfresh.desktop /etc/xdg/autostart/dripfresh.desktop
-else
-cat > /etc/systemd/system/nebulizador-panel.service <<E
-[Unit]
-Description=Pantalla táctil del controlador
-After=nebulizador.service systemd-user-sessions.service
-Conflicts=getty@tty1.service
-[Service]
-User=panel
-PAMName=login
-TTYPath=/dev/tty1
-StandardInput=tty
-ExecStart=/usr/bin/cage -- /opt/nebulizador/panel.sh
-Restart=always
-RestartSec=3
-[Install]
-WantedBy=multi-user.target
-E
-
-fi
-
 systemctl daemon-reload
 systemctl enable nebulizador nebulizador-ayudante
-if [ "$ESCRITORIO" = no ]; then
-  systemctl disable getty@tty1.service >/dev/null 2>&1 || true
-  systemctl enable nebulizador-panel
-fi
+# El equipo arranca directamente en la app, sin escritorio debajo
+python3 /opt/nebulizador/ayudante.py cerrar
 echo
 echo "Instalado. Sensor: $MODO. Configuración en /etc/nebulizador/config.json. Reinicia con: sudo reboot"

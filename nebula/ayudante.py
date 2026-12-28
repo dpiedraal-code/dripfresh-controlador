@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tareas que exigen permisos de administrador: wifi, apagar y actualizar.
 Atiende solo órdenes fijas del controlador por un socket local."""
-import grp, hashlib, io, json, logging, os, re, secrets, shutil, socket, subprocess, threading, time, urllib.request, zipfile
+import grp, hashlib, io, json, logging, os, re, secrets, shutil, socket, subprocess, sys, threading, time, urllib.request, zipfile
 from pathlib import Path
 
 SOCKET = "/run/nebulizador-ayudante.sock"
@@ -12,6 +12,37 @@ CONFIG = Path("/etc/nebulizador/config.json")
 MAXIMO = 3_000_000
 FICHEROS = {"controlador.py", "ayudante.py", "index.html"}          # lo que se instala
 OTROS = {"instalar.sh", "config.ejemplo.json", "LEEME.md", "PROBAR-EN-WINDOWS.bat", "SIMULADOR.html", "logo.png"}
+# Pantalla cerrada: el equipo arranca directamente en la app, sin escritorio debajo
+PANTALLA = Path("/etc/nebulizador/pantalla.json")
+ESCRITORIO = Path("/etc/systemd/system/display-manager.service")
+AUTOARRANQUE = Path("/etc/xdg/autostart/dripfresh.desktop")
+UNIDAD = Path("/etc/systemd/system/nebulizador-panel.service")
+SIN_CONSOLAS = Path("/etc/systemd/logind.conf.d/nebulizador.conf")
+POLITICAS = [Path("/etc/chromium/policies/managed/dripfresh.json"), Path("/etc/chromium-browser/policies/managed/dripfresh.json")]
+PANEL_SH = """#!/bin/sh
+# Espera a que el controlador responda y abre la app a pantalla completa
+until curl -s -o /dev/null http://127.0.0.1:%d/; do sleep 1; done
+[ -n "$WAYLAND_DISPLAY" ] && set -- --ozone-platform=wayland
+exec %s "$@" --kiosk --password-store=basic --noerrdialogs --disable-infobars --no-first-run --incognito --disable-pinch --overscroll-history-navigation=0 http://127.0.0.1:%d/
+"""
+UNIDAD_TXT = """[Unit]
+Description=Pantalla táctil del controlador
+After=nebulizador.service systemd-user-sessions.service getty@tty1.service
+Conflicts=getty@tty1.service
+StartLimitIntervalSec=0
+[Service]
+User=panel
+PAMName=login
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+StandardInput=tty
+ExecStart=/usr/bin/cage -- /opt/nebulizador/panel.sh
+Restart=always
+RestartSec=3
+[Install]
+WantedBy=multi-user.target
+"""
 log = logging.getLogger("ayudante")
 cerrojo = threading.Lock()
 
@@ -280,6 +311,161 @@ def energia(accion):
     threading.Timer(1.5, lambda: orden("systemctl", o, falla=False)).start()
 
 
+def pantalla():
+    try:
+        return json.loads(PANTALLA.read_text())
+    except (OSError, ValueError):
+        return {"modo": "abierta"}
+
+
+def pon_pantalla(modo):
+    escribe(PANTALLA, json.dumps({"modo": modo, "version": version_de((APP / "controlador.py").read_bytes())}))
+
+
+def escribe(ruta, texto, permisos=0o644):
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    t = ruta.with_name(ruta.name + ".nuevo")
+    with open(t, "w", encoding="utf-8") as f:
+        f.write(texto)
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(t, permisos)
+    os.replace(t, ruta)
+
+
+def pon_politicas(puerto):
+    """El navegador del equipo solo puede abrir la app."""
+    for p in POLITICAS:
+        escribe(p, json.dumps({"URLBlocklist": ["*"], "URLAllowlist": [f"http://127.0.0.1:{puerto}"], "DeveloperToolsAvailability": 2,
+                               "PrintingEnabled": False, "DownloadRestrictions": 3, "TranslateEnabled": False}))
+
+
+def puerto_app():
+    return json.loads(CONFIG.read_text(encoding="utf-8")).get("puerto", 8080)
+
+
+def cierra_pantalla():
+    """Deja el equipo listo para arrancar solo con la app. Se nota al reiniciar."""
+    if not shutil.which("cage"):
+        # Fuera de este servicio, para que instalar paquetes no herede sus límites
+        base = ["systemd-run", "--wait", "--collect", "--quiet", "-E", "DEBIAN_FRONTEND=noninteractive", "apt-get", "-o", "DPkg::Lock::Timeout=600"]
+        orden("systemd-run", "--wait", "--collect", "--quiet", "dpkg", "--configure", "-a", espera=900, falla=False)   # por si se fue la luz a medias
+        orden(*base, "update", espera=900, falla=False)
+        orden(*base, "install", "-y", "cage", espera=1800)
+        if not shutil.which("cage"):
+            raise OSError("cage no se ha instalado")
+    navegador = next((n for n in map(shutil.which, ("chromium", "chromium-browser", "/snap/bin/chromium")) if n), None)
+    if not navegador:
+        raise OSError("falta el navegador")
+    puerto = puerto_app()
+    escribe(APP / "panel.sh", PANEL_SH % (puerto, navegador, puerto), 0o755)
+    escribe(UNIDAD, UNIDAD_TXT)
+    escribe(SIN_CONSOLAS, "[Login]\nNAutoVTs=0\nReserveVT=0\n")
+    AUTOARRANQUE.unlink(missing_ok=True)
+    orden("systemctl", "daemon-reload")
+    orden("systemctl", "disable", "getty@tty1.service", falla=False)
+    orden("systemctl", "enable", "nebulizador-panel")
+    orden("systemctl", "set-default", "multi-user.target")
+
+
+def abre_escritorio():
+    """En el próximo arranque sale el escritorio normal."""
+    for p in (*POLITICAS, SIN_CONSOLAS):
+        p.unlink(missing_ok=True)
+    orden("systemctl", "disable", "nebulizador-panel", falla=False)
+    orden("systemctl", "enable", "getty@tty1.service", falla=False)
+    orden("systemctl", "set-default", "graphical.target")
+
+
+def reinicia_en_reposo():
+    """Reinicia solo cuando la bomba está parada y no está en Siempre encendido."""
+    while True:
+        try:
+            e = estado_local()
+            if not e["bomba"] and e["ajustes"]["marcha"] != "fijo" and cerrojo.acquire(blocking=False):
+                try:
+                    orden("systemctl", "reboot", falla=False)
+                    time.sleep(60)
+                finally:
+                    cerrojo.release()
+                return
+        except (OSError, ValueError, KeyError) as e:
+            log.warning("Espero para reiniciar: %s", e)
+        time.sleep(5)
+
+
+def app_a_la_vista(plazo):
+    """La app de la pantalla consulta el estado sin parar: si lo hace, es que se está viendo."""
+    fin = time.monotonic() + plazo
+    while time.monotonic() < fin:
+        try:
+            v = estado_local().get("pantalla")
+            if v is not None and v < 15:
+                return True
+        except (OSError, ValueError):
+            pass
+        time.sleep(3)
+    return False
+
+
+def cuida_pantalla():
+    p = pantalla()
+    modo = p.get("modo")
+    actual = version_de((APP / "controlador.py").read_bytes())
+    if modo == "tecnico":      # el modo técnico dura hasta el siguiente reinicio
+        cierra_pantalla()
+        pon_pantalla("cerrada")
+        return
+    if modo == "abierta" or (modo == "fallo" and p.get("version") != actual):
+        cierra_pantalla()
+        pon_pantalla("probando")
+        log.info("Pantalla cerrada preparada: reinicio")
+        return reinicia_en_reposo()
+    if modo == "fallo":
+        return
+    pon_politicas(puerto_app())
+    if modo == "cerrada" and p.get("version") != actual:   # la versión nueva puede traer otro arranque de pantalla
+        cierra_pantalla()
+        pon_pantalla("probando")
+        modo = "probando"
+        orden("systemctl", "restart", "nebulizador-panel", espera=60, falla=False)
+    if modo == "probando":
+        if not app_a_la_vista(420):
+            log.error("La pantalla cerrada no arranca")
+            if not ESCRITORIO.exists():
+                return
+            abre_escritorio()
+            escribe(AUTOARRANQUE, "[Desktop Entry]\nType=Application\nName=Drip&Fresh\nExec=/opt/nebulizador/panel.sh\n")
+            pon_pantalla("fallo")
+            return reinicia_en_reposo()
+        pon_pantalla("cerrada")
+    while True:                # si la app se cierra o se cuelga, se vuelve a abrir
+        if not app_a_la_vista(180):
+            log.warning("La app no responde: la abro de nuevo")
+            orden("systemctl", "restart", "nebulizador-panel", espera=60, falla=False)
+        time.sleep(20)
+
+
+def vigila_pantalla():
+    time.sleep(5)
+    while True:
+        try:
+            return cuida_pantalla()
+        except Exception as e:  # por ejemplo, sin internet para instalar: se reintenta
+            log.warning("Pantalla: %s", e)
+        time.sleep(300)
+
+
+def tecnico():
+    if not ESCRITORIO.exists():
+        raise ValueError("Este equipo no tiene escritorio")
+    if pantalla().get("modo") != "cerrada":
+        raise ValueError("La pantalla no está cerrada todavía")
+    abre_escritorio()
+    pon_pantalla("tecnico")
+    energia("reiniciar")
+
+
 def atiende(d):
     c = d.get("orden")
     if c == "red":
@@ -299,6 +485,8 @@ def atiende(d):
             return actualiza()
         if c == "busca":
             return busca()
+        if c == "tecnico":
+            return tecnico()
     finally:
         cerrojo.release()
     raise ValueError("orden desconocida")
@@ -338,10 +526,16 @@ def main():
     os.chmod(SOCKET, 0o660)
     s.listen(5)
     threading.Thread(target=vigila_versiones, daemon=True).start()
+    threading.Thread(target=vigila_pantalla, daemon=True).start()
     while True:
         c, _ = s.accept()
         threading.Thread(target=cliente, args=(c,), daemon=True).start()
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["cerrar"]:   # lo usa el instalador
+        cierra_pantalla()
+        if pantalla().get("modo") != "cerrada":
+            pon_pantalla("probando")
+    else:
+        main()

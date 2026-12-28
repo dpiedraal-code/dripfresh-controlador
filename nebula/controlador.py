@@ -6,7 +6,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "0.5.0"
+VERSION = "0.5.1"
 TOPE = 600            # segundos: límite de cada arranque temporizado o a mano
 AQUI = Path(__file__).resolve().parent
 log = logging.getLogger("nebulizador")
@@ -411,6 +411,7 @@ class Equipo:
         self.rele = Rele({"tipo": "simulado"} if simulado else cfg["rele"])
         self.lect, self.cuando, self.aviso = None, -1e9, "Iniciando"
         self.hist = deque(maxlen=1440)
+        self.vista = None
 
     def lee_sensor(self):
         s, avisado = None, False
@@ -483,7 +484,8 @@ class Equipo:
                     "aviso": self.aviso, "cuenta": self.m.cuenta(time.monotonic()), "ajustes": self.m.a, "registro": list(self.m.registro)[:30], "hist": list(self.hist)[-720:],
                     "arranques": self.m.arranques, "horas": round(self.m.segundos / 3600, 1),
                     "sensor": "simulado" if self.sim else "LoRa" if self.cfg["sensor"]["tipo"] == "lora" else "cable",
-                    "pin": self.cfg["pin"] if local else None, "red": self.red if local else {**self.red, "clave": ""}, "puerto": self.cfg["puerto"]}
+                    "pin": self.cfg["pin"] if local else None, "red": self.red if local else {**self.red, "clave": ""}, "puerto": self.cfg["puerto"],
+                    "pantalla": round(time.monotonic() - self.vista, 1) if local and self.vista else None}
 
     def ajusta(self, d):
         with self.lock:
@@ -550,6 +552,8 @@ def servidor(eq):
                 f = Path(eq.cfg["logo"])
                 self.envia(200, f.read_bytes(), "image/png") if f.is_file() else self.envia(404, {"error": "sin logo"})
             elif self.path == "/api/estado":
+                if self.local() and self.headers.get("User-Agent", "").startswith("Mozilla"):
+                    eq.vista = time.monotonic()   # la app de la pantalla está viva
                 self.envia(200, eq.estado(self.local())) if self.dentro() else self.envia(401, {"error": "pin"})
             else:
                 self.envia(404, {"error": "no existe"})
@@ -593,6 +597,10 @@ def servidor(eq):
                     eq.mira_red()
                 elif self.path == "/api/busca":
                     return self.envia(200, {"version": eq.ayudante.pide("busca")})
+                elif self.path == "/api/tecnico":
+                    if not self.local():
+                        raise ValueError("Solo desde la pantalla del equipo")
+                    eq.ayudante.pide("tecnico")
                 elif self.path == "/api/energia":
                     eq.ayudante.pide("energia", accion=str(d.get("accion", "")))
                 else:

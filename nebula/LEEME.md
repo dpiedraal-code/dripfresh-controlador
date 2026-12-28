@@ -1,4 +1,4 @@
-# Controlador Drip&Fresh · versión de prueba 0.5.0
+# Controlador Drip&Fresh · versión de prueba 0.5.1
 
 Prototipo. Probado con sensor y relé simulados; falta probarlo en una Raspberry real. **No conectes la bomba todavía.**
 
@@ -18,19 +18,15 @@ Y después:
 
     sudo reboot
 
-La app se abre sola en la pantalla. También sirve para Raspberry Pi OS, con o sin escritorio. Con escritorio, la app se cierra con Alt+F4 y se vuelve a abrir desde el menú, en Accesorios. Desde el móvil, en la misma wifi: `http://IP-DE-LA-RASPBERRY:8080`. El PIN sale en "Equipo".
+La app se abre sola en la pantalla. También sirve para Raspberry Pi OS, con o sin escritorio. Desde el móvil, en la misma wifi: `http://IP-DE-LA-RASPBERRY:8080`. El PIN sale en "Equipo".
 
 Para pasar de un tipo de sensor a otro, repite la instalación con la otra palabra. Se conservan el PIN y los ajustes.
 
-## Que vaya más ligera
+## Pantalla cerrada
 
-Cuando la app funcione, quita el arranque del escritorio y vuelve a instalar, desde la carpeta `nebula`:
+El equipo arranca directamente en la app, sin escritorio debajo, y la vuelve a abrir si se cierra. Un equipo con una versión anterior se convierte solo al actualizarse: instala lo que falta y se reinicia una vez, con la bomba parada. Si la app no aparece en 7 minutos y hay escritorio, vuelve a él.
 
-    sudo raspi-config nonint do_boot_behaviour B1
-    sudo bash instalar.sh prueba
-    sudo reboot
-
-Para recuperar el escritorio, pulsa Ctrl+Alt+F2, entra con tu usuario y repite lo mismo cambiando B1 por B4.
+Salida para el técnico, solo en la pantalla del equipo y si tiene escritorio: en Equipo, mantén pulsada la ficha **Versión** 5 segundos. Sale al escritorio hasta el siguiente reinicio.
 
 ## Actualizaciones
 
