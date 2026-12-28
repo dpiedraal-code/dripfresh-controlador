@@ -1,4 +1,4 @@
-# Controlador Drip&Fresh · versión de prueba 0.6.0
+# Controlador Drip&Fresh · versión de prueba 0.6.1
 
 Prototipo. Probado con sensor y relé simulados; falta probarlo en una Raspberry real. **No conectes la bomba todavía.**
 
@@ -99,7 +99,7 @@ En RS485, si las dos medidas podrían ser humedad o temperatura, supone el orden
 ## Protecciones incluidas
 
 - Cada vez que la bomba para, por lo que sea, la válvula de descarga se abre 5 segundos. Nunca está abierta con la bomba en marcha: si el tiempo apagado es menor de 5 segundos, se cierra al arrancar.
-- (Pendiente de activar en una próxima versión) Si salta el térmico, la bomba para en todos los modos y sale un aviso a pantalla completa. No vuelve a arrancar hasta rearmarlo en el cuadro y tocar "Volver a funcionar". Si se usa el contacto 95-96, pon `"contacto": "cerrado"` en `termico`.
+- Si salta el térmico, la bomba para en todos los modos y sale un aviso a pantalla completa. No vuelve a arrancar hasta rearmarlo en el cuadro y tocar "Volver a funcionar". Si se usa el contacto 95-96, pon `"contacto": "cerrado"` en `termico`.
 - Ningún arranque temporizado o a mano pasa de 10 minutos. "Siempre encendido" no tiene límite y no mira horario ni sensor.
 - Tras un corte de luz, "Siempre encendido" vuelve en Parado; "Temporizado" sigue solo.
 - Si el sensor deja de dar datos, los modos con sensor paran la bomba.

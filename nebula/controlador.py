@@ -6,7 +6,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "0.6.0"
+VERSION = "0.6.1"
 DESCARGA = 5          # segundos que abre la válvula de descarga en cada paro
 TOPE = 600            # segundos: límite de cada arranque temporizado o a mano
 AQUI = Path(__file__).resolve().parent
@@ -21,7 +21,7 @@ CONFIG = {"marca": "Drip&Fresh", "color": "#055296", "logo": "/etc/nebulizador/l
           "rele": {"tipo": "gpio", "gpio": 5, "activo_bajo": True},
           "valvula": {"tipo": "gpio", "gpio": 6, "activo_bajo": True},
           # Contacto auxiliar del relé térmico, entre el GPIO y masa. "abierto" = se cierra al saltar (97-98); "cerrado" = se abre (95-96)
-          "termico": {"tipo": "no", "gpio": 13, "contacto": "abierto"},
+          "termico": {"tipo": "gpio", "gpio": 13, "contacto": "abierto"},
           "sensor": {"tipo": "modbus", "puerto": "/dev/ttyUSB0", "baudios": 9600, "paridad": "N", "direccion": 1,
                      "funcion": 3, "registro_humedad": 0, "registro_temperatura": 1, "escala": 0.1,
                      "i2c_bus": 1, "i2c_direccion": 68,

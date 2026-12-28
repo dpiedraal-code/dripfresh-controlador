@@ -7,5 +7,6 @@
   "actualizar_solo": true,
   "rele": {"tipo": "gpio", "gpio": 5, "activo_bajo": true},
   "valvula": {"tipo": "gpio", "gpio": 6, "activo_bajo": true},
+  "termico": {"tipo": "gpio", "gpio": 13, "contacto": "abierto"},
   "sensor": SENSOR
 }
