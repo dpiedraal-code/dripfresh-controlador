@@ -1,4 +1,4 @@
-# Controlador Drip&Fresh · versión de prueba 0.5.9
+# Controlador Drip&Fresh · versión de prueba 0.6.0
 
 Prototipo. Probado con sensor y relé simulados; falta probarlo en una Raspberry real. **No conectes la bomba todavía.**
 
@@ -62,6 +62,10 @@ Apaga y desenchufa la Raspberry antes de tocar cables.
 | Relé sólido VCC / DC+ | pin 2 (5 V) |
 | Relé sólido GND / DC- | pin 6 |
 | Relé sólido señal (CH1) | pin 29 (GPIO 5) |
+| Relé de la válvula de descarga, señal (CH2) | pin 31 (GPIO 6) |
+| Contacto auxiliar del térmico (97-98) | pin 33 (GPIO 13) y pin 34 (masa) |
+
+El contacto del térmico tiene que llegar **sin tensión**. Si en el cuadro ese contacto lleva 24 V o 230 V (por ejemplo, para un piloto), pon en medio un relé auxiliar con la bobina de esa tensión y lleva a la Raspberry el contacto del auxiliar.
 
 Deja vacía la salida del relé: basta con ver encenderse su luz.
 
@@ -86,8 +90,16 @@ Hacen falta sensores LoRaWAN de 868 MHz y una antena central (gateway) con servi
 
 Logo: pon `logo.png` en esta carpeta antes de instalar. Reloj DS3231: añade `dtoverlay=i2c-rtc,ds3231` a `/boot/firmware/config.txt`.
 
+## Sensor
+
+El equipo reconoce solo el sensor, también si se cambia por otro: prueba primero los pines (SHT31 y SHT35, direcciones 0x44 y 0x45) y después los adaptadores USB-RS485. En RS485 recorre velocidades de 2400 a 115200 y las direcciones 1 a 3, y lee los registros 0 a 2 con las funciones 3 y 4. Lo reconocido se guarda en `/var/lib/nebulizador/sensor.json` y manda sobre `config.json`.
+
+En RS485, si las dos medidas podrían ser humedad o temperatura, supone el orden más habitual. Con un modelo nuevo, comprueba que sale bien. No sirve para sensores que mandan los datos en coma flotante o en otros registros. Los sensores LoRa se configuran en `config.json`.
+
 ## Protecciones incluidas
 
+- Cada vez que la bomba para, por lo que sea, la válvula de descarga se abre 5 segundos. Nunca está abierta con la bomba en marcha: si el tiempo apagado es menor de 5 segundos, se cierra al arrancar.
+- (Pendiente de activar en una próxima versión) Si salta el térmico, la bomba para en todos los modos y sale un aviso a pantalla completa. No vuelve a arrancar hasta rearmarlo en el cuadro y tocar "Volver a funcionar". Si se usa el contacto 95-96, pon `"contacto": "cerrado"` en `termico`.
 - Ningún arranque temporizado o a mano pasa de 10 minutos. "Siempre encendido" no tiene límite y no mira horario ni sensor.
 - Tras un corte de luz, "Siempre encendido" vuelve en Parado; "Temporizado" sigue solo.
 - Si el sensor deja de dar datos, los modos con sensor paran la bomba.

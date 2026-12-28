@@ -6,5 +6,6 @@
   "actualizaciones": "https://raw.githubusercontent.com/dpiedraal-code/dripfresh-controlador/main/version.json",
   "actualizar_solo": true,
   "rele": {"tipo": "gpio", "gpio": 5, "activo_bajo": true},
+  "valvula": {"tipo": "gpio", "gpio": 6, "activo_bajo": true},
   "sensor": SENSOR
 }

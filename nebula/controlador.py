@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Controlador de nebulización para Raspberry Pi. Solo usa la biblioteca estándar;
 gpiozero, serial y smbus se cargan únicamente si la configuración los necesita."""
-import argparse, base64, copy, hmac, json, logging, math, os, secrets, signal, socket, struct, threading, time
+import argparse, base64, copy, glob, hmac, json, logging, math, os, secrets, signal, socket, struct, threading, time
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "0.5.9"
+VERSION = "0.6.0"
+DESCARGA = 5          # segundos que abre la válvula de descarga en cada paro
 TOPE = 600            # segundos: límite de cada arranque temporizado o a mano
 AQUI = Path(__file__).resolve().parent
 # Animación de arranque: va dentro de index.html y solo se ve en la pantalla del equipo, al encenderlo
@@ -18,6 +19,9 @@ log = logging.getLogger("nebulizador")
 
 CONFIG = {"marca": "Drip&Fresh", "color": "#055296", "logo": "/etc/nebulizador/logo.png", "puerto": 8080, "pin": "",
           "rele": {"tipo": "gpio", "gpio": 5, "activo_bajo": True},
+          "valvula": {"tipo": "gpio", "gpio": 6, "activo_bajo": True},
+          # Contacto auxiliar del relé térmico, entre el GPIO y masa. "abierto" = se cierra al saltar (97-98); "cerrado" = se abre (95-96)
+          "termico": {"tipo": "no", "gpio": 13, "contacto": "abierto"},
           "sensor": {"tipo": "modbus", "puerto": "/dev/ttyUSB0", "baudios": 9600, "paridad": "N", "direccion": 1,
                      "funcion": 3, "registro_humedad": 0, "registro_temperatura": 1, "escala": 0.1,
                      "i2c_bus": 1, "i2c_direccion": 68,
@@ -100,13 +104,14 @@ class Motor:
     def __init__(self, ajustes):
         self.a = ajustes
         self.bomba = False
-        self.inicio = self.fin_pausa = self.fin_manual = 0.0
+        self.inicio = self.fin_pausa = self.fin_manual = self.fin_descarga = 0.0
+        self.salto, self.termico = None, False   # hora del último salto del térmico sin revisar; si sigue saltado
         self.pide_h = self.pide_t = self.tope_h = False
         self.registro, self.nota = deque(maxlen=100), ""
         self.arranques, self.segundos, self.en_pausa = 0, 0.0, False
 
     def _arranca(self, t, hora, motivo):
-        self.bomba, self.inicio = True, t
+        self.bomba, self.inicio, self.fin_descarga = True, t, 0
         self.arranques += 1
         self.registro.appendleft({"hora": hora, "motivo": motivo, "seg": 0})
 
@@ -114,8 +119,18 @@ class Motor:
         if self.bomba:
             d = t - self.inicio
             self.bomba, self.fin_pausa, self.fin_manual = False, t + self.a["off"], 0
+            self.fin_descarga = t + DESCARGA
             self.segundos += d
             self.registro[0]["seg"] = round(d)
+
+    def valvula(self, t):
+        """La descarga se abre al parar la bomba y nunca coincide con ella en marcha."""
+        return not self.bomba and t < self.fin_descarga
+
+    def revisado(self):
+        if self.termico:
+            raise ValueError("El térmico sigue saltado. Rearma el térmico en el cuadro.")
+        self.salto = None
 
     def cuenta(self, t):
         """[segundos que quedan, total] de lo que está haciendo, o None si no hay cuenta atrás."""
@@ -135,7 +150,7 @@ class Motor:
             self._arranca(t, hora, "a mano")
             self.fin_manual = t + min(TOPE, self.a["on"])
 
-    def paso(self, t, hora, dia, minuto, reloj_ok, lectura):
+    def paso(self, t, hora, dia, minuto, reloj_ok, lectura, termico=False):
         """t: reloj monótono. lectura: (humedad, temperatura) o None si el sensor falla. Devuelve (bomba, aviso)."""
         a, self.en_pausa = self.a, False
         if lectura:
@@ -145,6 +160,14 @@ class Motor:
             self.tope_h = hum >= a["hm"] or (self.tope_h and hum > a["hm"] - 2)
         else:
             self.pide_h = self.pide_t = self.tope_h = False
+        self.termico = termico
+        if termico and not self.salto:
+            self.salto = hora
+            self._para(t)
+            self.registro.appendleft({"hora": hora, "motivo": "salto del térmico", "seg": None})
+        if self.salto:   # manda sobre todo lo demás, y no vuelve solo aunque se rearme
+            self._para(t)
+            return False, "Ha saltado el térmico de la bomba. Toca aquí."
         if a["marcha"] == "fijo":
             if not self.bomba:
                 self._arranca(t, hora, "siempre encendido")
@@ -200,11 +223,44 @@ def crc16(b):
     return struct.pack("<H", c)
 
 
+PUERTOS = ("/dev/ttyUSB*", "/dev/ttyACM*")
+
+
+def puertos():
+    return sorted(p for g in PUERTOS for p in glob.glob(g))
+
+
 class SensorModbus:
-    def __init__(self, c):
+    def __init__(self, c, espera=0.5):
         import serial
         self.c = c
-        self.s = serial.Serial(c["puerto"], c["baudios"], parity=c["paridad"], timeout=0.5, write_timeout=0.5)
+        p = c["puerto"]
+        if not os.path.exists(p):   # el número del USB puede cambiar al desenchufarlo
+            p = (puertos() or [p])[0]
+        self.s = serial.Serial(p, c["baudios"], parity=c["paridad"], timeout=espera, write_timeout=0.5)
+
+    def cierra(self):
+        self.s.close()
+
+    def vive(self):
+        """Hay alguien en esa dirección si contesta algo con el control correcto, aunque sea un error."""
+        c = self.c
+        p = struct.pack(">BBHH", c["direccion"], c["funcion"], 0, 1)
+        self.s.reset_input_buffer()
+        self.s.write(p + crc16(p))
+        r = self.s.read(5)
+        if not r:
+            return False
+        if len(r) == 5 and r[0] == c["direccion"] and r[1] == c["funcion"] | 0x80:
+            return crc16(r[:3]) == r[3:]
+        r += self.s.read(2)
+        return len(r) == 7 and r[:3] == bytes((c["direccion"], c["funcion"], 2)) and crc16(r[:5]) == r[5:]
+
+    def crudo(self, n):
+        try:
+            return round(self._reg(n) / self.c["escala"])
+        except OSError:
+            return None
 
     def _reg(self, n):
         c = self.c
@@ -222,12 +278,79 @@ class SensorModbus:
         return h, self._reg(self.c["registro_temperatura"])
 
 
+def candidatos(v, base):
+    """v: {función: [registro 0, 1, 2]} en bruto. Posibles lecturas, la más creíble primero."""
+    L = []
+    for f, r in v.items():
+        for i, j in ((0, 1), (1, 0), (2, 1), (1, 2)):   # registro de humedad, registro de temperatura
+            if r[i] is None or r[j] is None or not r[i]:
+                continue
+            for e in (0.1, 0.01):
+                h, t = round(r[i] * e, 1), round(r[j] * e, 1)
+                if 5 <= h <= 100 and -20 <= t <= 60:
+                    puntos = ((f, i, j) in ((3, 0, 1), (4, 2, 1))) + 2 * (5 <= t <= 42) + 2 * (h >= 20) + (h > t)
+                    L.append((-puntos, {**base, "funcion": f, "registro_humedad": i, "registro_temperatura": j, "escala": e, "h": h, "t": t}))
+                    break
+    r, vistos = [], set()
+    for _, x in sorted(L, key=lambda x: x[0]):
+        if (x["h"], x["t"]) not in vistos:
+            vistos.add((x["h"], x["t"]))
+            r.append(x)
+    return r[:4]
+
+
+def busca_modbus():
+    """Prueba velocidades y direcciones hasta que un sensor RS485 conteste."""
+    pp = puertos()
+    if not pp:
+        raise ValueError("No veo ningún adaptador USB-RS485 enchufado.")
+    callado = True
+    for p in pp:
+        for bd, dirs in ((9600, (1, 2, 3)), (4800, (1, 2, 3)), (19200, (1,)), (2400, (1,)), (38400, (1,)), (115200, (1,))):
+            base = {"puerto": p, "baudios": bd, "paridad": "N"}
+            try:
+                s = SensorModbus({**base, "direccion": 1, "funcion": 3, "escala": 1}, 0.3)
+            except OSError:
+                break
+            try:
+                for d in dirs:
+                    s.c["direccion"] = d
+                    v = {}
+                    for f in (3, 4):
+                        s.c["funcion"] = f
+                        if s.vive():
+                            callado = False
+                            v[f] = [s.crudo(n) for n in range(3)]
+                    r = candidatos(v, {**base, "direccion": d})
+                    if r:
+                        return r
+            except OSError:
+                break
+            finally:
+                s.cierra()
+    if callado:
+        raise ValueError("El adaptador está, pero el sensor no contesta. Revisa su alimentación y prueba a cruzar A y B.")
+    raise ValueError("El sensor contesta, pero no entiendo sus datos. Hace falta su manual.")
+
+
 class SensorSHT31:
+    """SHT31 y SHT35: hablan igual. La dirección es 0x44 o 0x45 según la placa."""
+
     def __init__(self, c):
         import smbus
         self.b, self.d = smbus.SMBus(c["i2c_bus"]), c["i2c_direccion"]
 
+    def cierra(self):
+        self.b.close()
+
     def lee(self):
+        try:
+            return self._mide()
+        except OSError:
+            self.d ^= 1
+            return self._mide()
+
+    def _mide(self):
         self.b.write_i2c_block_data(self.d, 0x24, [0x00])
         time.sleep(0.03)
         r = self.b.read_i2c_block_data(self.d, 0x00, 6)
@@ -341,6 +464,25 @@ class Rele:
         self.on = v
 
 
+class Termico:
+    """Entrada del relé térmico. Un cambio cuenta cuando se repite 5 lecturas seguidas (medio segundo)."""
+
+    def __init__(self, c):
+        self.v, self.n, self.d, self.cerrado = False, 0, None, c.get("contacto") == "cerrado"
+        if c["tipo"] == "gpio":
+            from gpiozero import DigitalInputDevice
+            self.d = DigitalInputDevice(c["gpio"], pull_up=True)
+
+    def crudo(self):
+        return bool(self.d) and bool(self.d.value) != self.cerrado
+
+    def lee(self):
+        self.n = self.n + 1 if self.crudo() != self.v else 0
+        if self.n >= 5:
+            self.v, self.n = not self.v, 0
+        return self.v
+
+
 def guarda(ruta, datos):
     tmp = ruta.with_suffix(".tmp")
     with open(tmp, "w", encoding="utf-8") as f:
@@ -405,6 +547,13 @@ class Equipo:
     def __init__(self, cfg, datos, simulado):
         self.cfg, self.ruta, self.sim = cfg, datos / "ajustes.json", simulado
         self.cont = datos / "contadores.json"
+        self.sens = datos / "sensor.json"
+        try:   # lo reconocido la última vez manda sobre la instalación
+            s = json.loads(self.sens.read_text(encoding="utf-8"))
+            if s["tipo"] in ("sht31", "modbus"):
+                cfg["sensor"] = {**cfg["sensor"], **s}
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
         self.lock, self.vivo = threading.RLock(), True
         self.datos, self.ayudante, self.red = datos, AyudanteSimulado() if simulado else Ayudante(), {}
         a = copy.deepcopy(AJUSTES)
@@ -422,19 +571,26 @@ class Equipo:
         try:
             c = json.loads(self.cont.read_text())
             self.m.arranques, self.m.segundos = int(c["arranques"]), float(c["segundos"])
+            self.m.salto = c.get("salto") or None
         except (OSError, ValueError, KeyError, TypeError):
             pass
-        self.rele = Rele({"tipo": "simulado"} if simulado else cfg["rele"])
+        sim = {"tipo": "simulado"}
+        self.rele = Rele(sim if simulado else cfg["rele"])
+        self.valvula = Rele(sim if simulado else cfg["valvula"])
+        self.termico = Termico(sim if simulado else cfg["termico"])
         self.lect, self.cuando, self.aviso = None, -1e9, "Iniciando"
         self.hist = deque(maxlen=1440)
         self.vista = None
         self.animado = False
 
     def lee_sensor(self):
-        s, avisado = None, False
+        s, avisado, fallos = None, False, 0
         while self.vivo:
             try:
                 if s is None:
+                    if fallos >= 3 and not self.sim and self.cfg["sensor"]["tipo"] != "lora":   # han cambiado de sensor, o es nuevo
+                        fallos = 0
+                        self.detecta()
                     c = self.cfg["sensor"]
                     s = SensorSimulado(self.rele) if self.sim else {"modbus": SensorModbus, "sht31": SensorSHT31, "lora": SensorLora}[c["tipo"]](c)
                 r = s.lee()
@@ -445,13 +601,49 @@ class Equipo:
                     raise ValueError(f"lectura imposible: {h} {t}")
                 with self.lock:
                     self.lect, self.cuando = (h, t), time.monotonic()
-                avisado = False
+                avisado, fallos = False, 0
             except Exception as e:  # el sensor nunca debe tumbar el control
+                fallos += 1
                 if not avisado:
                     log.warning("Sensor: %s", e)
                     avisado = True
+                self._suelta(s)
                 s = None
             time.sleep(2)
+
+    @staticmethod
+    def _suelta(s):
+        try:
+            s.cierra()
+        except (AttributeError, OSError):
+            pass
+
+    def detecta(self):
+        """Reconoce el sensor sin preguntar: primero en los pines, después en los adaptadores RS485."""
+        c = self.cfg["sensor"]
+        try:
+            s = SensorSHT31(c)
+            try:
+                s.lee()
+            finally:
+                self._suelta(s)
+            n = {"tipo": "sht31"}
+        except (OSError, ImportError):
+            if not puertos():
+                raise OSError("no hay ningún sensor en los pines ni en el USB")
+            try:
+                L = busca_modbus()
+            except ValueError as e:
+                raise OSError(e)
+            iguales = ("funcion", "registro_humedad", "registro_temperatura", "escala")
+            x = next((x for x in L if c["tipo"] == "modbus" and self.sens.exists() and all(x[k] == c[k] for k in iguales)), L[0])
+            n = {"tipo": "modbus", **{k: v for k, v in x.items() if k not in ("h", "t")}}
+        self.cfg["sensor"] = {**c, **n}
+        try:
+            guarda(self.sens, n)
+        except OSError:
+            log.exception("No se pudo guardar el sensor")
+        log.info("Sensor reconocido: %s", n)
 
     def mira_red(self):
         try:
@@ -469,12 +661,20 @@ class Equipo:
 
     def bucle(self):
         minuto = guardado = time.monotonic()
+        salto = self.m.salto
         try:
             while self.vivo:
                 t, l = time.monotonic(), time.localtime()
                 with self.lock:
-                    b, self.aviso = self.m.paso(t, time.strftime("%d/%m %H:%M", l), l.tm_wday, l.tm_hour * 60 + l.tm_min, l.tm_year >= 2026, self.lectura())
+                    b, self.aviso = self.m.paso(t, time.strftime("%d/%m %H:%M", l), l.tm_wday, l.tm_hour * 60 + l.tm_min, l.tm_year >= 2026, self.lectura(), self.termico.lee())
+                    if b:                       # nunca los dos a la vez: primero se suelta uno
+                        self.valvula.pon(False)
                     self.rele.pon(b)
+                    self.valvula.pon(self.m.valvula(t))
+                    if self.m.salto != salto:
+                        salto = self.m.salto
+                        log.warning("Térmico de la bomba: %s", f"ha saltado, {salto}" if salto else "revisado")
+                        self.guarda_cont()
                     if t - minuto >= 60:
                         minuto = t
                         x = self.lectura()
@@ -485,11 +685,16 @@ class Equipo:
                 avisa_systemd("WATCHDOG=1")
                 time.sleep(0.1)
         finally:
+            queda = DESCARGA if self.rele.on else self.m.fin_descarga - time.monotonic()
             self.rele.pon(False)
+            if queda > 0:   # también se descarga al apagar o actualizar
+                self.valvula.pon(True)
+                time.sleep(min(queda, DESCARGA))
+            self.valvula.pon(False)
 
     def guarda_cont(self):
         try:
-            guarda(self.cont, {"arranques": self.m.arranques, "segundos": self.m.segundos})
+            guarda(self.cont, {"arranques": self.m.arranques, "segundos": self.m.segundos, "salto": self.m.salto})
         except OSError:
             log.exception("No se pudieron guardar los contadores")
 
@@ -497,10 +702,10 @@ class Equipo:
         with self.lock:
             x = self.lectura()
             return {"version": VERSION, "marca": self.cfg["marca"], "color": self.cfg["color"], "simulado": self.sim, "hora": time.strftime("%Y-%m-%dT%H:%M"),
-                    "h": x and round(x[0], 1), "t": x and round(x[1], 1), "bomba": self.m.bomba, "manual": bool(self.m.fin_manual),
+                    "h": x and round(x[0], 1), "t": x and round(x[1], 1), "bomba": self.m.bomba, "valvula": self.valvula.on, "termico": {"hora": self.m.salto, "saltado": self.m.termico} if self.m.salto else None, "manual": bool(self.m.fin_manual),
                     "aviso": self.aviso, "cuenta": self.m.cuenta(time.monotonic()), "ajustes": self.m.a, "registro": list(self.m.registro)[:30], "hist": list(self.hist)[-720:],
                     "arranques": self.m.arranques, "horas": round(self.m.segundos / 3600, 1),
-                    "sensor": "simulado" if self.sim else "LoRa" if self.cfg["sensor"]["tipo"] == "lora" else "cable",
+                    "sensor": "simulado" if self.sim else {"lora": "LoRa", "modbus": "RS485"}.get(self.cfg["sensor"]["tipo"], "a los pines"),
                     "pin": self.cfg["pin"] if local else None, "red": self.red if local else {**self.red, "clave": ""}, "puerto": self.cfg["puerto"],
                     "pantalla": round(time.monotonic() - self.vista, 1) if local and self.vista else None}
 
@@ -513,8 +718,14 @@ class Equipo:
                 self.m.nota = ""
             self.m.a = a
 
+    def revisado(self):
+        with self.lock:
+            self.m.revisado()
+
     def manual(self, v):
         with self.lock:
+            if self.m.salto:
+                raise ValueError("Ha saltado el térmico de la bomba")
             if self.m.a["marcha"] == "fijo":
                 raise ValueError("Está en Siempre encendido")
             self.m.manual(time.monotonic(), time.strftime("%d/%m %H:%M"), v)
@@ -611,6 +822,8 @@ def servidor(eq):
                     eq.ajusta(d)
                 elif self.path == "/api/manual":
                     eq.manual(d.get("arrancar") is True)
+                elif self.path == "/api/termico":
+                    eq.revisado()
                 elif self.path == "/api/hora":
                     eq.pon_hora(str(d.get("hora", "")))
                 elif self.path == "/api/wifi/lista":
@@ -696,6 +909,7 @@ def main():
         pass
     finally:
         eq.rele.pon(False)
+        eq.valvula.pon(False)
         eq.guarda_cont()
 
 
