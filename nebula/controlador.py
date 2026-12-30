@@ -6,7 +6,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "0.6.3"
+VERSION = "0.6.4"
 DESCARGA = 5          # segundos que abre la válvula de descarga en cada paro
 TOPE = 600            # segundos: límite de cada arranque temporizado o a mano
 AQUI = Path(__file__).resolve().parent
@@ -668,7 +668,7 @@ class Equipo:
         self.valvula = Rele(sim if simulado else cfg["valvula"])
         self.termico = Termico(sim if simulado else cfg["termico"])
         self.lect, self.cuando, self.aviso = None, -1e9, "Iniciando"
-        self.hist = deque(maxlen=1440)
+        self.hist = deque(maxlen=720)   # un punto cada 2 minutos: 24 horas
         self.vista = None
         self.animado = False
 
@@ -771,7 +771,7 @@ class Equipo:
                         salto = self.m.salto
                         log.warning("Térmico de la bomba: %s", f"ha saltado, {salto}" if salto else "revisado")
                         self.guarda_cont()
-                    if t - minuto >= 60:
+                    if t - minuto >= 120:
                         minuto = t
                         x = self.lectura()
                         self.hist.append([round(x[0], 1), round(x[1], 1), int(b)] if x else [None, None, int(b)])
@@ -799,7 +799,7 @@ class Equipo:
             x = self.lectura()
             return {"version": VERSION, "marca": self.cfg["marca"], "color": self.cfg["color"], "simulado": self.sim, "hora": time.strftime("%Y-%m-%dT%H:%M"),
                     "h": x and round(x[0], 1), "t": x and round(x[1], 1), "bomba": self.m.bomba, "valvula": self.valvula.on, "termico": {"hora": self.m.salto, "saltado": self.m.termico} if self.m.salto else None, "manual": bool(self.m.fin_manual),
-                    "aviso": self.aviso, "cuenta": self.m.cuenta(time.monotonic()), "ajustes": self.m.a, "registro": list(self.m.registro)[:30], "hist": list(self.hist)[-720:],
+                    "aviso": self.aviso, "cuenta": self.m.cuenta(time.monotonic()), "ajustes": self.m.a, "registro": list(self.m.registro)[:30], "hist": list(self.hist),
                     "arranques": self.m.arranques, "horas": round(self.m.segundos / 3600, 1),
                     "sensor": "simulado" if self.sim else {"lora": "LoRa", "modbus": "RS485"}.get(self.cfg["sensor"]["tipo"], "a los pines"),
                     "pin": self.cfg["pin"] if local else None, "red": self.red if local else {**self.red, "clave": ""}, "puerto": self.cfg["puerto"],

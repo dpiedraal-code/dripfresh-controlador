@@ -1,4 +1,4 @@
-# Controlador Drip&Fresh · versión de prueba 0.6.3
+# Controlador Drip&Fresh · versión de prueba 0.6.4
 
 Prototipo. Probado con sensor y relé simulados; falta probarlo en una Raspberry real. **No conectes la bomba todavía.**
 
