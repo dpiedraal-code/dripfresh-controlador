@@ -6,7 +6,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "0.6.1"
+VERSION = "0.6.2"
 DESCARGA = 5          # segundos que abre la válvula de descarga en cada paro
 TOPE = 600            # segundos: límite de cada arranque temporizado o a mano
 AQUI = Path(__file__).resolve().parent
@@ -365,6 +365,94 @@ class SensorSHT31:
         return 100 * (r[3] << 8 | r[4]) / 65535, -45 + 175 * (r[0] << 8 | r[1]) / 65535
 
 
+class BusLibre:
+    """I2C hecho por programa en pines corrientes: la pantalla de 3,5" ocupa los del I2C de fábrica.
+    El sensor gasta tan poco que se alimenta de otro pin."""
+
+    def __init__(self, vcc, sda, scl):
+        from gpiozero import Device, OutputDevice
+        self.v = OutputDevice(vcc, initial_value=True)
+        try:
+            f = Device.pin_factory
+            self.c, self.d, self.alto = f.pin(scl), f.pin(sda), None
+            self.c.output_with_state(1)
+            self._sda(1)
+        except Exception:
+            self.v.close()
+            raise
+        time.sleep(0.05)
+
+    def close(self):
+        for p in (self.d, self.c):
+            p.input_with_pull("floating")
+        self.v.close()
+
+    def _sda(self, v):   # nunca se fuerza a alto: se suelta y lo sube la resistencia
+        if v != self.alto:
+            self.alto = v
+            if v:
+                self.d.input_with_pull("up")
+            else:
+                self.d.output_with_state(0)
+
+    def _pulso(self):
+        self.c.state = 1
+        r = int(bool(self.d.state))
+        self.c.state = 0
+        return r
+
+    def _inicio(self, b):
+        self._sda(1)
+        self.c.state = 1
+        self._sda(0)
+        self.c.state = 0
+        self._manda(b)
+
+    def _fin(self):
+        self._sda(0)
+        self.c.state = 1
+        self._sda(1)
+
+    def _manda(self, b):
+        for i in range(7, -1, -1):
+            self._sda(b >> i & 1)
+            self._pulso()
+        self._sda(1)
+        if self._pulso():
+            raise OSError("el sensor no contesta")
+
+    def write_i2c_block_data(self, d, orden, datos):
+        try:
+            self._inicio(d << 1)
+            for b in (orden, *datos):
+                self._manda(b)
+        finally:
+            self._fin()
+
+    def read_i2c_block_data(self, d, _, n):
+        try:
+            self._inicio(d << 1 | 1)
+            r = []
+            for i in range(n):
+                b = 0
+                self._sda(1)
+                for _ in range(8):
+                    b = b << 1 | self._pulso()
+                r.append(b)
+                self._sda(int(i == n - 1))
+                self._pulso()
+            return r
+        finally:
+            self._fin()
+
+
+class SensorLibre(SensorSHT31):
+    """El mismo SHT31/SHT35 en los pines 36 (alimentación), 38 (SDA) y 40 (SCL)."""
+
+    def __init__(self, c):
+        self.b, self.d = BusLibre(c.get("vcc_gpio", 16), c.get("sda_gpio", 20), c.get("scl_gpio", 21)), c["i2c_direccion"]
+
+
 class SensorLora:
     """Sensores LoRaWAN: escucha por MQTT (3.1.1, QoS 0) lo que publica el servidor ChirpStack de la antena central."""
 
@@ -550,7 +638,7 @@ class Equipo:
         self.sens = datos / "sensor.json"
         try:   # lo reconocido la última vez manda sobre la instalación
             s = json.loads(self.sens.read_text(encoding="utf-8"))
-            if s["tipo"] in ("sht31", "modbus"):
+            if s["tipo"] in ("sht31", "libre", "modbus"):
                 cfg["sensor"] = {**cfg["sensor"], **s}
         except (OSError, ValueError, KeyError, TypeError):
             pass
@@ -592,7 +680,7 @@ class Equipo:
                         fallos = 0
                         self.detecta()
                     c = self.cfg["sensor"]
-                    s = SensorSimulado(self.rele) if self.sim else {"modbus": SensorModbus, "sht31": SensorSHT31, "lora": SensorLora}[c["tipo"]](c)
+                    s = SensorSimulado(self.rele) if self.sim else {"modbus": SensorModbus, "sht31": SensorSHT31, "libre": SensorLibre, "lora": SensorLora}[c["tipo"]](c)
                 r = s.lee()
                 if r is None:
                     continue
@@ -621,14 +709,21 @@ class Equipo:
     def detecta(self):
         """Reconoce el sensor sin preguntar: primero en los pines, después en los adaptadores RS485."""
         c = self.cfg["sensor"]
-        try:
-            s = SensorSHT31(c)
+        n = None
+        sda, scl = c.get("sda_gpio", 20), c.get("scl_gpio", 21)
+        for clase, x in ((SensorSHT31, {"tipo": "sht31"}), (SensorLibre, {"tipo": "libre", "sda_gpio": sda, "scl_gpio": scl}),
+                         (SensorLibre, {"tipo": "libre", "sda_gpio": scl, "scl_gpio": sda})):   # por si SDA y SCL están cruzados
+            s = None
             try:
+                s = clase({**c, **x})
                 s.lee()
+                n = x
+                break
+            except Exception as e:
+                log.debug("%s: %s", x, e)
             finally:
                 self._suelta(s)
-            n = {"tipo": "sht31"}
-        except (OSError, ImportError):
+        if not n:
             if not puertos():
                 raise OSError("no hay ningún sensor en los pines ni en el USB")
             try:

@@ -1,4 +1,4 @@
-# Controlador Drip&Fresh · versión de prueba 0.6.1
+# Controlador Drip&Fresh · versión de prueba 0.6.2
 
 Prototipo. Probado con sensor y relé simulados; falta probarlo en una Raspberry real. **No conectes la bomba todavía.**
 
@@ -92,7 +92,7 @@ Logo: pon `logo.png` en esta carpeta antes de instalar. Reloj DS3231: añade `dt
 
 ## Sensor
 
-El equipo reconoce solo el sensor, también si se cambia por otro: prueba primero los pines (SHT31 y SHT35, direcciones 0x44 y 0x45) y después los adaptadores USB-RS485. En RS485 recorre velocidades de 2400 a 115200 y las direcciones 1 a 3, y lee los registros 0 a 2 con las funciones 3 y 4. Lo reconocido se guarda en `/var/lib/nebulizador/sensor.json` y manda sobre `config.json`.
+El equipo reconoce solo el sensor, también si se cambia por otro: prueba primero los pines del I2C (SHT31 y SHT35, direcciones 0x44 y 0x45), luego los pines 36 (VCC), 38 (SDA), 40 (SCL) y 39 (masa), que quedan libres con la pantalla de 3,5" puesta, y después los adaptadores USB-RS485. En RS485 recorre velocidades de 2400 a 115200 y las direcciones 1 a 3, y lee los registros 0 a 2 con las funciones 3 y 4. Lo reconocido se guarda en `/var/lib/nebulizador/sensor.json` y manda sobre `config.json`.
 
 En RS485, si las dos medidas podrían ser humedad o temperatura, supone el orden más habitual. Con un modelo nuevo, comprueba que sale bien. No sirve para sensores que mandan los datos en coma flotante o en otros registros. Los sensores LoRa se configuran en `config.json`.
 
