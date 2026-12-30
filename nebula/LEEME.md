@@ -1,4 +1,4 @@
-# Controlador Drip&Fresh · versión de prueba 0.6.2
+# Controlador Drip&Fresh · versión de prueba 0.6.3
 
 Prototipo. Probado con sensor y relé simulados; falta probarlo en una Raspberry real. **No conectes la bomba todavía.**
 
@@ -59,17 +59,17 @@ Apaga y desenchufa la Raspberry antes de tocar cables.
 | SHT31 blanco (SDA) | pin 3 |
 | SHT31 amarillo (SCL) | pin 5 |
 | SHT31 negro (GND) | pin 9 |
-| Relé sólido VCC / DC+ | pin 2 (5 V) |
-| Relé sólido GND / DC- | pin 6 |
-| Relé sólido señal (CH1) | pin 29 (GPIO 5) |
-| Relé de la válvula de descarga, señal (CH2) | pin 31 (GPIO 6) |
+| Módulo de relés DC+ | 5 V: pin 2, o el borne +5V de un adaptador USB si la pantalla tapa los pines |
+| Módulo de relés DC- | GND: pin 6, o el borne GND del mismo adaptador |
+| Relé de la bomba, IN1 | pin 29 (GPIO 5) |
+| Relé de la válvula de descarga, IN2 | pin 31 (GPIO 6) |
 | Contacto auxiliar del térmico (97-98) | pin 33 (GPIO 13) y pin 34 (masa) |
 
 El contacto del térmico tiene que llegar **sin tensión**. Si en el cuadro ese contacto lleva 24 V o 230 V (por ejemplo, para un piloto), pon en medio un relé auxiliar con la bobina de esa tensión y lleva a la Raspberry el contacto del auxiliar.
 
 Deja vacía la salida del relé: basta con ver encenderse su luz.
 
-Para el relé Finder con módulo MOSFET, que se activa al revés, cambia en la configuración `"gpio": 26, "activo_bajo": false`.
+Los relés se activan con nivel alto: en el módulo rojo, los puentes S1 y S2 van en **High**. Para un módulo que solo se active con nivel bajo, añade `"nivel": "bajo"` en `rele` y `valvula`.
 
 ## Sensor por cable (RS485)
 

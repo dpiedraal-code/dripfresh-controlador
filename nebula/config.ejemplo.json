@@ -5,8 +5,8 @@
   "pin": "PIN_UNICO",
   "actualizaciones": "https://raw.githubusercontent.com/dpiedraal-code/dripfresh-controlador/main/version.json",
   "actualizar_solo": true,
-  "rele": {"tipo": "gpio", "gpio": 5, "activo_bajo": true},
-  "valvula": {"tipo": "gpio", "gpio": 6, "activo_bajo": true},
+  "rele": {"tipo": "gpio", "gpio": 5, "nivel": "alto"},
+  "valvula": {"tipo": "gpio", "gpio": 6, "nivel": "alto"},
   "termico": {"tipo": "gpio", "gpio": 13, "contacto": "abierto"},
   "sensor": SENSOR
 }

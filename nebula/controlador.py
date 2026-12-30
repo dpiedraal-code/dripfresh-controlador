@@ -6,7 +6,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "0.6.2"
+VERSION = "0.6.3"
 DESCARGA = 5          # segundos que abre la válvula de descarga en cada paro
 TOPE = 600            # segundos: límite de cada arranque temporizado o a mano
 AQUI = Path(__file__).resolve().parent
@@ -18,8 +18,9 @@ addEventListener('DOMContentLoaded',()=>{document.getElementById('app').append(a
 log = logging.getLogger("nebulizador")
 
 CONFIG = {"marca": "Drip&Fresh", "color": "#055296", "logo": "/etc/nebulizador/logo.png", "puerto": 8080, "pin": "",
-          "rele": {"tipo": "gpio", "gpio": 5, "activo_bajo": True},
-          "valvula": {"tipo": "gpio", "gpio": 6, "activo_bajo": True},
+          # "nivel": "alto" = el relé se activa con 3,3 V en la señal (puentes en HIGH); "bajo" = con 0 V
+          "rele": {"tipo": "gpio", "gpio": 5, "nivel": "alto"},
+          "valvula": {"tipo": "gpio", "gpio": 6, "nivel": "alto"},
           # Contacto auxiliar del relé térmico, entre el GPIO y masa. "abierto" = se cierra al saltar (97-98); "cerrado" = se abre (95-96)
           "termico": {"tipo": "gpio", "gpio": 13, "contacto": "abierto"},
           "sensor": {"tipo": "modbus", "puerto": "/dev/ttyUSB0", "baudios": 9600, "paridad": "N", "direccion": 1,
@@ -544,7 +545,7 @@ class Rele:
         self.on, self.d = False, None
         if c["tipo"] == "gpio":
             from gpiozero import OutputDevice
-            self.d = OutputDevice(c["gpio"], active_high=not c["activo_bajo"], initial_value=False)
+            self.d = OutputDevice(c["gpio"], active_high=c.get("nivel", "alto") != "bajo", initial_value=False)
 
     def pon(self, v):
         if self.d and self.d.value != v:
